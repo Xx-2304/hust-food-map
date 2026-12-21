@@ -3,6 +3,7 @@ import { formatDuration, formatVnd } from './formatValues'
 import { route } from '../map/route'
 import {
   getLearnedStoreState,
+  getOperatingBoundsMin,
   getStoreLoadSec,
   predictDemoTiming,
   predictLiveTiming,
@@ -120,7 +121,7 @@ function buildEmptyReasons(
 
   const labelByReason: Record<UnavailableReason, string> = {
     outside_hours: isStateModel
-      ? t('Ngoài khung giờ dự báo 07:00–00:00.', 'Forecast hours are 07:00–00:00.')
+      ? t('Ngoài giờ dự báo.', 'Outside forecast hours.')
       : isLiveNowOutsideHours
         ? t("Hiện ngoài khung giờ phục vụ dự báo (07:00–18:00 giờ Việt Nam).")
         : t("Bạn đang trong giờ bán nhưng thời gian đi bộ khiến bạn tới quán sau 18:00 (giờ đóng cửa)."),
@@ -190,8 +191,7 @@ export function rank(
   const runStartUtc = runInfo ? runInfo.start_utc : Math.floor(filter.now.getTime() / 1000)
   const asOfUtcSec = filter.mode === 'demo' ? runStartUtc + filter.asOfSec : Math.floor(filter.now.getTime() / 1000)
   const trendNow = filter.mode === 'demo' ? new Date(asOfUtcSec * 1000) : filter.now
-  const openMin = waitTable.slot_start * waitTable.slot_minutes
-  const closeMin = (waitTable.slot_start + waitTable.slot_count) * waitTable.slot_minutes
+  const { openMin, closeMin, allDay } = getOperatingBoundsMin(waitTable)
   const liveNowVn = toVietnamTime(filter.now)
   const isLiveNowOutsideHours =
     filter.mode === 'live' && (liveNowVn.minuteOfDay < openMin || liveNowVn.minuteOfDay >= closeMin)
@@ -418,7 +418,7 @@ export function rank(
     }
 
     if (timedCandidates.length === 0) {
-      if (filter.mode === 'live' && liveNowVn.minuteOfDay + walk.walkSec / 60 >= closeMin) {
+      if (filter.mode === 'live' && !allDay && liveNowVn.minuteOfDay + walk.walkSec / 60 >= closeMin) {
         pushUnavailable(
           'outside_hours',
           waitTable.state ? t('Đến sau giờ dự báo', 'Arrival outside forecast hours') : t("Sắp đóng cửa (không kịp tới nơi)"),

@@ -15,20 +15,19 @@ DATA = ROOT / "data"
 PUBLIC = ROOT / "public/data"
 DAYS = 365
 FIRST_DAY = date(2026, 12, 21) - timedelta(days=DAYS)
-MIN_ORDERS = 1_100
-OPEN_MIN = 7 * 60
-CLOSE_MIN = 24 * 60
+MIN_ORDERS = 1_940
+DAY_SECONDS = 24 * 60 * 60
 SLOT_MINUTES = 5
-SLOT_COUNT = (CLOSE_MIN - OPEN_MIN) // SLOT_MINUTES
+SLOT_COUNT = 24 * 60 // SLOT_MINUTES
 HANDOFF = 10
 SEED = 42
-VERSION = "v3-campus-state"
+VERSION = "v4-campus-state-24h"
 
-# Simulated demand shapes for the 17 hourly buckets, 07:00 through 23:59.
+# Simulated hourly demand starting at midnight, with fewer orders overnight.
 PROFILES = {
-    "meal": (5, 6, 6, 9, 22, 23, 13, 7, 6, 7, 12, 18, 19, 13, 8, 5, 3),
-    "quick": (14, 16, 13, 11, 17, 19, 13, 11, 8, 10, 13, 16, 15, 12, 8, 5, 3),
-    "drinks": (8, 12, 14, 13, 11, 10, 9, 10, 13, 15, 14, 15, 16, 16, 14, 9, 4),
+    "meal": (2, 1, 1, 1, 1, 2, 4, 5, 6, 6, 9, 22, 23, 13, 7, 6, 7, 12, 18, 19, 13, 8, 5, 3),
+    "quick": (3, 2, 1, 1, 2, 4, 8, 14, 16, 13, 11, 17, 19, 13, 11, 8, 10, 13, 16, 15, 12, 8, 5, 3),
+    "drinks": (3, 2, 1, 1, 1, 2, 5, 8, 12, 14, 13, 11, 10, 9, 10, 13, 15, 14, 15, 16, 16, 14, 9, 4),
 }
 # Dish names, prices and service times are simulated, including at real locations.
 DISHES = {
@@ -133,13 +132,13 @@ def build_catalog():
         key = f"osm-{place['osm_type']}-{place['osm_id']}"
         profile = PROFILE_BY_CATEGORY[place["category"]]
         group = food_group(place)
-        lanes = {"meal": 7, "quick": 6, "drinks": 5}[profile] + index % 3
+        lanes = {"meal": 11, "quick": 9, "drinks": 8}[profile] + index % 3
         core, extras = MENUS[group]
         dish_keys = (*core, *(extras[(index + offset) % len(extras)] for offset in range(4)))
         stores.append(dict(
             store=key, name=place["name"], address=place["address"], node=key,
             source_url=f"https://www.openstreetmap.org/{place['osm_type']}/{place['osm_id']}",
-            lanes=lanes, opens_local="07:00", closes_local="24:00",
+            lanes=lanes, opens_local="00:00", closes_local="24:00",
             handoff_s=HANDOFF, store_type=TYPE_BY_PROFILE[profile], food_group=group,
         ))
         for position, dish in enumerate(dish_keys, 1):
@@ -158,16 +157,15 @@ def build_catalog():
     )
 
 
-def simulate_day(day, shop_index, profile, store, dishes, writer):
+def simulate_day(day, shop_index, profile, store, dishes, writer, queue_state):
     rng = random.Random(SEED + shop_index * 31337 + day.toordinal() * 1009)
     weekend_factor = 0.7 if day.weekday() >= 5 and profile == "meal" else 1
     count = MIN_ORDERS + round(rng.randint(0, 250) * weekend_factor)
     weights = [weight * rng.uniform(0.75, 1.25) for weight in PROFILES[profile]]
     hourly = list(range(len(weights))) + rng.choices(range(len(weights)), weights=weights, k=count - len(weights))
     arrivals = sorted(hour * 3600 + rng.randrange(3600) for hour in hourly)
-    available = [0] * store["lanes"]
-    recent = deque()
-    waiting_starts = deque()
+    available, recent, waiting_starts = queue_state
+    day_start = day.toordinal() * DAY_SECONDS
     cursor = 0
     states = []
     date_label = day.isoformat()
@@ -180,7 +178,8 @@ def simulate_day(day, shop_index, profile, store, dishes, writer):
         return (max(0, available[0] - second), len(recent),
                 sum(lane > second for lane in available), len(waiting_starts))
 
-    def place_order(second):
+    def place_order(local_second):
+        second = day_start + local_second
         queue, orders, busy, waiting = observed_state(second)
         item = rng.choice(dishes)
         portions = 2 if rng.random() < 0.12 else 1
@@ -191,8 +190,7 @@ def simulate_day(day, shop_index, profile, store, dishes, writer):
         completed = starts + prep + HANDOFF
         heapq.heapreplace(available, completed)
         recent.append(second)
-        opened_second = OPEN_MIN * 60 + second
-        hour, remainder = divmod(opened_second, 3600)
+        hour, remainder = divmod(local_second, 3600)
         minute, sec = divmod(remainder, 60)
         writer.writerow((date_label, store["store"], f"{date_label}T{hour:02d}:{minute:02d}:{sec:02d}+07:00",
                          item["item"], portions, store["lanes"], orders, busy, waiting, queue, prep, completed - second))
@@ -202,7 +200,7 @@ def simulate_day(day, shop_index, profile, store, dishes, writer):
         while cursor < len(arrivals) and arrivals[cursor] < midpoint:
             place_order(arrivals[cursor])
             cursor += 1
-        states.append(observed_state(midpoint))
+        states.append(observed_state(day_start + midpoint))
     for second in arrivals[cursor:]:
         place_order(second)
     return states, count
@@ -219,6 +217,8 @@ def fit(catalog, history_path):
     targets = ("queue_s", "orders_15m", "busy_stations", "waiting_orders")
     shape = (DAYS, len(stores), SLOT_COUNT)
     state_values = np.empty((*shape, len(targets)), dtype=np.float32)
+    # Orders still cooking at midnight carry over into the next day.
+    queues = [([0] * store["lanes"], deque(), deque()) for store in stores]
     total_orders = 0
     with NamedTemporaryFile(mode="w", encoding="utf-8", newline="", dir=history_path.parent, delete=False) as handle:
         pending = Path(handle.name)
@@ -228,7 +228,7 @@ def fit(catalog, history_path):
             for day_index in range(DAYS):
                 day = FIRST_DAY + timedelta(days=day_index)
                 for shop_index, (store, profile) in enumerate(zip(stores, profiles)):
-                    states, count = simulate_day(day, shop_index, profile, store, menus[store["store"]], writer)
+                    states, count = simulate_day(day, shop_index, profile, store, menus[store["store"]], writer, queues[shop_index])
                     state_values[day_index, shop_index] = states
                     total_orders += count
         except Exception:
@@ -280,7 +280,7 @@ def fit(catalog, history_path):
             noise = {store["store"]: round(float(amplitudes[shop])) for shop, store in enumerate(stores)}
     return dict(
         version=VERSION, source="synthetic", model="HistGradientBoostingRegressor",
-        final_handoff_s=HANDOFF, slot_start=OPEN_MIN // SLOT_MINUTES,
+        final_handoff_s=HANDOFF, slot_start=0,
         slot_count=SLOT_COUNT, slot_minutes=SLOT_MINUTES, ready_s={}, completed_s={}, store_load_s={},
         state=dict(**series, noise_s=noise),
         metrics=dict(order_rows=total_orders, min_orders_per_store_day=MIN_ORDERS,

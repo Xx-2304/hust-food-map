@@ -1,4 +1,4 @@
-import { toVietnamTime } from './predict'
+import { getOperatingBoundsMin, toVietnamTime } from './predict'
 
 export { formatVnd, formatDuration, formatDurationCompact } from './formatValues'
 import type {
@@ -48,8 +48,7 @@ export function formatVnDateClock(date: Date): string {
 }
 
 export function isOutsideOperatingHours(waitTable: WaitTable, now: Date): boolean {
-  const openMin = waitTable.slot_start * waitTable.slot_minutes
-  const closeMin = (waitTable.slot_start + waitTable.slot_count) * waitTable.slot_minutes
+  const { openMin, closeMin } = getOperatingBoundsMin(waitTable)
   const { minuteOfDay } = toVietnamTime(now)
   return minuteOfDay < openMin || minuteOfDay >= closeMin
 }

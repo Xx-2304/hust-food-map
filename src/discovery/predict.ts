@@ -4,6 +4,7 @@ import type { DualTiming, PreorderLoad, StoreActivity, StoreSnapshot, Trend10m, 
 
 export const FINAL_HANDOFF_S = 10
 const VN_OFFSET_MS = 7 * 3600 * 1000
+const MINUTES_PER_DAY = 24 * 60
 const TREND_THRESHOLD_S = 30
 const TREND_HORIZON_MIN = 10
 
@@ -24,10 +25,10 @@ export function toVietnamTime(date: Date): VietnamLocalTime {
   return { weekday, minuteOfDay }
 }
 
-function getOperatingBoundsMin(waitTable: WaitTable): { openMin: number; closeMin: number } {
+export function getOperatingBoundsMin(waitTable: WaitTable) {
   const openMin = waitTable.slot_start * waitTable.slot_minutes
   const closeMin = (waitTable.slot_start + waitTable.slot_count) * waitTable.slot_minutes
-  return { openMin, closeMin }
+  return { openMin, closeMin, allDay: openMin === 0 && closeMin === MINUTES_PER_DAY }
 }
 
 function interpolateTable(
@@ -44,6 +45,17 @@ function interpolateTable(
 
   const slotCount = Math.min(waitTable.slot_count, row.length)
   const rawPos = minuteOfDay / waitTable.slot_minutes - waitTable.slot_start - 0.5
+  // The first and last slots are centered on either side of midnight.
+  if (getOperatingBoundsMin(waitTable).allDay && slotCount === waitTable.slot_count) {
+    if (rawPos < 0) {
+      const yesterday = byWeekday[(weekday + 6) % 7]
+      if (yesterday?.length >= slotCount) return row[0] + rawPos * (row[0] - yesterday[slotCount - 1])
+    } else if (rawPos > slotCount - 1) {
+      const tomorrow = byWeekday[(weekday + 1) % 7]
+      const last = row[slotCount - 1]
+      if (tomorrow?.length) return last + (rawPos - slotCount + 1) * (tomorrow[0] - last)
+    }
+  }
   const pos = Math.max(0, Math.min(slotCount - 1, rawPos))
   const lo = Math.floor(pos)
   const hi = Math.min(slotCount - 1, lo + 1)
@@ -144,25 +156,25 @@ export function predictLiveTiming(
   store?: string,
   load?: PreorderLoad,
 ): DualTiming | null {
-  const { openMin, closeMin } = getOperatingBoundsMin(waitTable)
+  const { openMin, closeMin, allDay } = getOperatingBoundsMin(waitTable)
   const { weekday, minuteOfDay } = toVietnamTime(now)
   const safeWalkSec = Math.max(0, Math.round(walkSec))
-  const arriveMinute = minuteOfDay + safeWalkSec / 60
 
-  if (minuteOfDay < openMin || minuteOfDay >= closeMin || arriveMinute >= closeMin) {
+  if (!allDay && (minuteOfDay < openMin || minuteOfDay + safeWalkSec / 60 >= closeMin)) {
     return null
   }
 
   const state = waitTable.state
   const nowQueue = state && store ? queueAt(waitTable, store, now) : null
   const arrival = new Date(now.getTime() + safeWalkSec * 1000)
+  const arrivalLocal = toVietnamTime(arrival)
   const arrivalQueue = state && store ? queueAt(waitTable, store, arrival) : null
   const rawReady = state
     ? nowQueue === null ? null : nowQueue + Math.max(1, baseServiceSec - waitTable.final_handoff_s)
     : interpolateTable(waitTable.ready_s, item, weekday, minuteOfDay, waitTable)
   const rawCompleted = state
     ? arrivalQueue === null ? null : arrivalQueue + baseServiceSec
-    : interpolateTable(waitTable.completed_s, item, weekday, arriveMinute, waitTable)
+    : interpolateTable(waitTable.completed_s, item, arrivalLocal.weekday, arrivalLocal.minuteOfDay, waitTable)
   if (rawReady === null || rawCompleted === null) {
     return null
   }
@@ -249,11 +261,10 @@ export function predictDemoTiming(
 export function predictTrend10m(
   waitTable: WaitTable, store: string, now: Date, t: Translate = vietnamese, load?: PreorderLoad,
 ): Trend10m {
-  const { openMin, closeMin } = getOperatingBoundsMin(waitTable)
+  const { openMin, closeMin, allDay } = getOperatingBoundsMin(waitTable)
   const { weekday, minuteOfDay } = toVietnamTime(now)
-  const nextMinute = minuteOfDay + TREND_HORIZON_MIN
 
-  if (minuteOfDay < openMin || minuteOfDay >= closeMin || nextMinute >= closeMin) {
+  if (!allDay && (minuteOfDay < openMin || minuteOfDay + TREND_HORIZON_MIN >= closeMin)) {
     return {
       direction: 'closed',
       deltaSec: 0,
@@ -266,9 +277,11 @@ export function predictTrend10m(
   const loadNow = waitTable.state
     ? queueAt(waitTable, store, now)
     : interpolateTable(waitTable.store_load_s, store, weekday, minuteOfDay, waitTable)
+  const nextTime = new Date(now.getTime() + TREND_HORIZON_MIN * 60000)
+  const nextLocal = toVietnamTime(nextTime)
   const loadNext = waitTable.state
-    ? queueAt(waitTable, store, new Date(now.getTime() + TREND_HORIZON_MIN * 60000))
-    : interpolateTable(waitTable.store_load_s, store, weekday, nextMinute, waitTable)
+    ? queueAt(waitTable, store, nextTime)
+    : interpolateTable(waitTable.store_load_s, store, nextLocal.weekday, nextLocal.minuteOfDay, waitTable)
 
   if (loadNow === null || loadNext === null) {
     return {
@@ -280,7 +293,6 @@ export function predictTrend10m(
     }
   }
 
-  const nextTime = new Date(now.getTime() + TREND_HORIZON_MIN * 60000)
   const deltaSec = Math.round(loadNext - loadNow +
     preorderPressure(load, nextTime).queueSec - preorderPressure(load, now).queueSec)
   if (deltaSec >= TREND_THRESHOLD_S) {

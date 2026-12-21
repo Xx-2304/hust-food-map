@@ -75,7 +75,7 @@ export function PreorderDialog({
       const result: unknown = await response.json()
       if (!response.ok || !isPreorderReceipt(result) || result.id !== requestId) {
         if (typeof result === 'object' && result && 'error' in result && result.error === 'outside_hours') {
-          setError(t('Nhận đặt trước từ 07:00 đến 00:00.', 'Pre-orders are accepted from 07:00 to midnight.'))
+          setError(t('Quán hiện chưa nhận đặt trước.', 'The shop is currently unavailable for pre-order.'))
           return
         }
         throw new Error('Pre-order not recorded')

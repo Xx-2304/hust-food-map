@@ -256,7 +256,7 @@
 
 .option-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .deadline-fields {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: end;
 }
 
@@ -267,7 +267,7 @@
   min-width: 0;
 }
 
-.deadline-classroom, .deadline-error { grid-column: 1 / -1; }
+.deadline-wide { grid-column: 1 / -1; }
 
 .deadline-fields input[type="number"] { appearance: textfield; }
 .deadline-fields input::-webkit-inner-spin-button,

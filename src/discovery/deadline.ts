@@ -1,13 +1,18 @@
 import { vietnamese, type Translate } from '../translations'
 import { formatDuration } from './format'
+import { toVietnamTime } from './predict'
 import type { DualTiming, Walk } from './types'
 
-export interface DeadlineConfig {
-  enabled: boolean
-  nextClass: string
-  availableMin: number
-  eatMin: number
-  bufferMin: number
+export const CLASS_PERIODS = {
+  morning: ['06:45', '07:30', '08:25', '09:20', '10:05', '11:00'],
+  afternoon: ['12:30', '13:15', '14:10', '14:55', '16:00', '16:45'],
+}
+
+export function nextClassStart(now: Date, period: string): { startsAtMs: number; tomorrow: boolean } {
+  const [hour, minute] = period.split(':').map(Number)
+  const remainingMs = Math.round((hour * 60 + minute - toVietnamTime(now).minuteOfDay) * 60_000)
+  const tomorrow = remainingMs <= 0
+  return { startsAtMs: now.getTime() + remainingMs + (tomorrow ? 86_400_000 : 0), tomorrow }
 }
 
 export interface ModeDeadline {

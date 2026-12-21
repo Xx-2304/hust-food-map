@@ -3,7 +3,7 @@ import discovery from '../../public/data/discovery.json'
 import wait from '../../public/data/wait.json'
 import { normalizeVi, rank } from './rank'
 import { route } from '../map/route'
-import { estimateStoreActivity, getStoreLoadSec, predictLiveTiming } from './predict'
+import { estimateStoreActivity, getLearnedStoreState, getStoreLoadSec, predictLiveTiming, predictTrend10m } from './predict'
 import type { DiscoveryDataset, WaitTable } from './types'
 
 const catalog: DiscoveryDataset = discovery as DiscoveryDataset
@@ -14,9 +14,9 @@ describe('current campus forecast artifacts', () => {
   it('ships twenty addressed venues with routes, menus and learned state', () => {
     expect(catalog.stores).toHaveLength(20)
     expect(new Set(catalog.stores.map((store) => store.store)).size).toBe(20)
-    expect(model.metrics).toMatchObject({ order_rows: expect.any(Number), min_orders_per_store_day: 1100, days: 365 })
-    expect(wait.metrics.order_rows).toBeGreaterThanOrEqual(8_000_000)
-    expect(model.slot_start * model.slot_minutes).toBe(7 * 60)
+    expect(model.metrics).toMatchObject({ order_rows: expect.any(Number), min_orders_per_store_day: 1940, days: 365 })
+    expect(wait.metrics.order_rows).toBeGreaterThanOrEqual(15_000_000)
+    expect(model.slot_start).toBe(0)
     expect((model.slot_start + model.slot_count) * model.slot_minutes).toBe(24 * 60)
     const names = catalog.menu.map((item) => item.name)
     for (const dish of ['Cơm rang', 'Cơm bình dân', 'Cơm suất', 'Bánh cuốn', 'Bún chả', 'Nem nướng']) {
@@ -24,6 +24,7 @@ describe('current campus forecast artifacts', () => {
     }
     for (const store of catalog.stores) {
       expect(store.address).toBeTruthy()
+      expect([store.opens_local, store.closes_local]).toEqual(['00:00', '24:00'])
       expect(route(catalog.paths, 'D3', store.node)?.meters).toBeGreaterThan(0)
       expect(catalog.menu.filter((item) => item.store === store.store)).toHaveLength(12)
       expect(store.food_group).toBeTruthy()
@@ -34,15 +35,14 @@ describe('current campus forecast artifacts', () => {
     }
   })
 
-  it('estimates a quiet queue at opening and a different queue during a peak', () => {
+  it('estimates lower demand overnight than during the dinner peak', () => {
     const store = 'osm-way-824889327'
-    const opening = estimateStoreActivity(model, store, new Date('2026-12-21T00:00:00Z'))
+    const overnight = estimateStoreActivity(model, store, new Date('2026-12-21T20:00:00Z'))!
     const evening = estimateStoreActivity(model, store, new Date('2026-12-21T12:30:00Z'))
-    expect(opening).toMatchObject({ waiting: 0 })
+    expect(overnight.arrivals).toBeGreaterThan(0)
     expect(evening?.waiting).toBeGreaterThan(0)
-    expect(evening?.arrivals).toBeGreaterThan(0)
-    expect(evening?.waitSec).toBeGreaterThan(0)
-    expect(estimateStoreActivity(model, store, new Date('2026-12-21T17:00:00Z'))).toBeNull()
+    expect(evening?.arrivals).toBeGreaterThan(overnight.arrivals)
+    expect(evening?.waitSec).toBeGreaterThan(overnight.waitSec)
   })
 
   it('ranks a dish match ahead of a venue-name match even when sorting by price', () => {
@@ -83,14 +83,21 @@ describe('current campus forecast artifacts', () => {
     expect(updated.preOrder.totalSec).toBeGreaterThan(initial.preOrder.totalSec)
   })
 
-  it('estimates late evening waits consistently and rejects arrivals after midnight', () => {
+  it('keeps timing and trends available when an arrival crosses midnight', () => {
     const item = dishes.get('osm-way-708550660')!
     const lateEvening = new Date('2026-12-21T16:45:00Z')
     const estimate = predictLiveTiming(model, lateEvening, 120, item.item, item.service_s, item.store)
     expect(estimate?.walkIn.waitAtStoreSec).toBeGreaterThanOrEqual(0)
     expect(predictLiveTiming(model, lateEvening, 120, item.item, item.service_s, item.store)).toEqual(estimate)
-    expect(predictLiveTiming(model, new Date('2026-12-21T16:59:00Z'), 120, item.item, item.service_s, item.store)).toBeNull()
-    expect(getStoreLoadSec(model, item.store, new Date('2026-12-21T17:00:00Z'))).toBeNull()
-    expect(getStoreLoadSec(model, item.store, new Date('2026-12-22T00:00:00Z'))).not.toBeNull()
+    const beforeMidnight = new Date('2026-12-21T16:59:00Z')
+    const midnight = new Date('2026-12-21T17:00:00Z')
+    expect(predictLiveTiming(model, beforeMidnight, 120, item.item, item.service_s, item.store)).not.toBeNull()
+    expect(predictTrend10m(model, item.store, beforeMidnight).direction).not.toBe('closed')
+    expect(getStoreLoadSec(model, item.store, midnight)).not.toBeNull()
+
+    const days = model.state!.orders_15m[item.store]
+    expect(getLearnedStoreState(model, item.store, midnight)?.orders).toBeCloseTo(
+      (days[0][model.slot_count - 1] + days[1][0]) / 2,
+    )
   })
 })

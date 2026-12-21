@@ -48,10 +48,10 @@ async function subscriber(url) {
   }
 }
 
-test('persists confirmed orders, deduplicates a retry and broadcasts to both sessions', { timeout: 5000 }, async () => {
+test('accepts overnight orders, persists receipts, deduplicates retries and broadcasts to both sessions', { timeout: 5000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'hust-preorders-test-'))
   const dbPath = join(directory, 'orders.sqlite3')
-  const clock = () => Date.parse('2026-12-21T12:15:00Z')
+  const clock = () => Date.parse('2026-12-21T17:01:00Z') // 00:01 in Vietnam.
   const legacy = new DatabaseSync(dbPath)
   legacy.exec(`
     CREATE TABLE preorder (

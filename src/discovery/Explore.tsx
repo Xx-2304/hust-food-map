@@ -6,7 +6,9 @@ import { MapDialog } from '../map/MapDialog'
 import { MapView } from '../map/MapView'
 import { nearestOrigin, route } from '../map/route'
 import {
+  CLASS_PERIODS,
   evaluateDeadline,
+  nextClassStart,
   type DeadlineResult,
 } from './deadline'
 import { estimateStoreActivity, predictTrend10m } from './predict'
@@ -45,6 +47,16 @@ import type {
 
 type DiscoveryControl = 'filters' | 'deadline'
 type MapAccess = 'all' | 'route'
+type FilterOptions = Pick<Filter, 'maxVnd' | 'category' | 'maxDistanceM' | 'maxWaitSec' | 'orderMode' | 'sortBy'>
+type ClassOptions = { enabled: boolean; nextClass: string; period: string; eatMin: string; bufferMin: string }
+
+const initialClassOptions: ClassOptions = {
+  enabled: false,
+  nextClass: 'D3',
+  period: '',
+  eatMin: '10',
+  bufferMin: '2',
+}
 
 function createInitialFilter(): Filter {
   return {
@@ -63,14 +75,6 @@ function createInitialFilter(): Filter {
   }
 }
 
-function parseDeadlineInt(raw: string, min: number): number | null {
-  const trimmed = raw.trim()
-  if (trimmed === '') return null
-  const parsed = Number(trimmed)
-  if (!Number.isFinite(parsed) || parsed < min) return null
-  return Math.round(parsed)
-}
-
 export function Explore() {
   const { t } = useI18n()
   const [data, setData] = useState<DiscoveryDataset | null>(null)
@@ -79,6 +83,8 @@ export function Explore() {
   const [error, setError] = useState(false)
 
   const [filter, setFilter] = useState<Filter>(createInitialFilter)
+  const [filterChanges, setFilterChanges] = useState<Partial<FilterOptions>>({})
+  const filterDraft = { ...filter, ...filterChanges }
   const [preorders, setPreorders] = useState<ScheduledPreorder[]>([])
   const [ordering, setOrdering] = useState<{ store: Store; item: MenuItem } | null>(null)
   const [selectedStoreId, setSelectedStoreId] = useState<string | null>(null)
@@ -86,6 +92,8 @@ export function Explore() {
   const [returnMapAccess, setReturnMapAccess] = useState<MapAccess | null>(null)
   const [mapStoreId, setMapStoreId] = useState<string | null>(null)
   const [openControl, setOpenControl] = useState<DiscoveryControl | null>(null)
+  const filterButton = useRef<HTMLButtonElement>(null)
+  const deadlineButton = useRef<HTMLButtonElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const returnScrollRef = useRef(0)
   const gpsReqIdRef = useRef(0)
@@ -100,19 +108,11 @@ export function Explore() {
       gpsReqIdRef.current += 1
     }
   }, [])
-  const [deadline, setDeadline] = useState<{ enabled: boolean; nextClass: string }>({
-    enabled: false,
-    nextClass: 'D3',
+  const [deadline, setDeadline] = useState<{ options: ClassOptions; startsAtMs: number | null }>({
+    options: initialClassOptions,
+    startsAtMs: null,
   })
-  const [deadlineDraft, setDeadlineDraft] = useState<{
-    availableMin: string
-    eatMin: string
-    bufferMin: string
-  }>({
-    availableMin: '20',
-    eatMin: '10',
-    bufferMin: '2',
-  })
+  const [deadlineDraft, setDeadlineDraft] = useState(initialClassOptions)
 
   useEffect(() => {
     let active = true
@@ -268,34 +268,30 @@ export function Explore() {
     ? getOriginLabel(currentOriginNode)
     : filter.origin
 
-  const nextClassNode = nodesById.get(deadline.nextClass)
+  const nextClassNode = nodesById.get(deadline.options.nextClass)
   const nextClassDisplayLabel = nextClassNode
     ? getOriginLabel(nextClassNode)
-    : deadline.nextClass
+    : deadline.options.nextClass
 
-  const parsedAvailableMin = parseDeadlineInt(deadlineDraft.availableMin, 1)
-  const parsedEatMin = parseDeadlineInt(deadlineDraft.eatMin, 0) ?? 0
-  const parsedBufferMin = parseDeadlineInt(deadlineDraft.bufferMin, 0) ?? 0
-  const isDeadlineAvailableValid = parsedAvailableMin !== null
+  const availableSec = deadline.startsAtMs === null ? null : (deadline.startsAtMs - filter.now.getTime()) / 1000
+  const classStarted = availableSec !== null && availableSec <= 0
+  const classIsTomorrow = availableSec !== null && !classStarted && nextClassStart(filter.now, deadline.options.period).tomorrow
+  const draftIsTomorrow = deadlineDraft.period && nextClassStart(filter.now, deadlineDraft.period).tomorrow
 
   const deadlineResult = mapAccess ? mapResult : storeResult
   const deadlineByStore = useMemo(() => {
     const map = new Map<string, DeadlineResult>()
-    if (!deadline.enabled || parsedAvailableMin === null || !data || !deadlineResult) return map
-    const availableSec = parsedAvailableMin * 60
-    const eatSec = parsedEatMin * 60
-    const bufferSec = parsedBufferMin * 60
+    if (availableSec === null || availableSec <= 0 || !data || !deadlineResult) return map
+    const eatSec = Number(deadline.options.eatMin) * 60
+    const bufferSec = Number(deadline.options.bufferMin) * 60
     for (const hit of deadlineResult.hits) {
-      const back = route(data.paths, hit.store.node, deadline.nextClass)
+      const back = route(data.paths, hit.store.node, deadline.options.nextClass)
       map.set(hit.store.store, evaluateDeadline(hit.timing, availableSec, eatSec, back, bufferSec, t))
     }
     return map
   }, [
-    deadline.enabled,
-    deadline.nextClass,
-    parsedAvailableMin,
-    parsedEatMin,
-    parsedBufferMin,
+    deadline.options,
+    availableSec,
     data,
     deadlineResult,
     t,
@@ -306,7 +302,13 @@ export function Explore() {
     : null
 
   function toggleControl(control: DiscoveryControl) {
-    setOpenControl((current) => current === control ? null : control)
+    if (openControl === control) {
+      setOpenControl(null)
+      return
+    }
+    if (control === 'filters') setFilterChanges({})
+    else setDeadlineDraft(deadline.options)
+    setOpenControl(control)
   }
 
   function openStoreDetails(storeId: string, fromMap: MapAccess | null = null) {
@@ -345,6 +347,13 @@ export function Explore() {
 
   function handleUseGps() {
     if (!data) return
+    if (!window.isSecureContext) {
+      setGpsStatus({
+        kind: 'error',
+        message: 'Mở trang bằng HTTPS để dùng GPS, hoặc chọn điểm xuất phát thủ công.',
+      })
+      return
+    }
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       setGpsStatus({
         kind: 'error',
@@ -536,6 +545,7 @@ export function Explore() {
 
                   <div className="control-menu" role="group" aria-label={t("Công cụ tìm quán")}>
                     <button
+                      ref={filterButton}
                       type="button"
                       className="ui-choice"
                       aria-expanded={openControl === 'filters'}
@@ -546,6 +556,7 @@ export function Explore() {
                       {extraFilterCount > 0 && <span className="control-summary">{t(`${extraFilterCount} đang bật`, `${extraFilterCount} active`)}</span>}
                     </button>
                     <button
+                      ref={deadlineButton}
                       type="button"
                       className="ui-choice"
                       aria-expanded={openControl === 'deadline'}
@@ -553,28 +564,38 @@ export function Explore() {
                       onClick={() => toggleControl('deadline')}
                     >
                       <span>{t('Kịp giờ học')}</span>
-                      {deadline.enabled && <span className="control-summary">{t("Đang bật")}</span>}
+                      {deadline.startsAtMs !== null && (
+                        <span className="control-summary">
+                          {deadline.options.period}{classIsTomorrow && t(' · Ngày mai', ' · Tomorrow')}
+                        </span>
+                      )}
                     </button>
                   </div>
 
-                  <section
+                  <form
                     id="filter-options"
                     className="control-panel"
                     aria-label={t("Bộ lọc và sắp xếp")}
                     hidden={openControl !== 'filters'}
+                    onSubmit={(event) => {
+                      event.preventDefault()
+                      setFilter((previous) => ({ ...previous, ...filterChanges }))
+                      setOpenControl(null)
+                      filterButton.current?.focus()
+                    }}
                   >
                     <div className="control-body">
                       <p className="field-label">{t("Ngân sách gồm phụ phí")}</p>
                       <div className="option-grid" role="group" aria-label={t("Chọn nhanh ngân sách")}>
                         {BUDGET_PRESETS.map((preset) => {
-                          const active = filter.maxVnd === preset.value
+                          const active = filterDraft.maxVnd === preset.value
                           return (
                             <button
                               key={t(preset.label)}
                               type="button"
                               aria-pressed={active}
                               onClick={() =>
-                                setFilter((prev) => ({ ...prev, maxVnd: preset.value }))
+                                setFilterChanges((prev) => ({ ...prev, maxVnd: preset.value }))
                               }
                               className="ui-choice"
                             >
@@ -596,14 +617,14 @@ export function Explore() {
                               { value: 'pre_order', label: t("Đặt trước") },
                             ] as { value: OrderMode; label: string }[]
                           ).map((opt) => {
-                            const active = filter.orderMode === opt.value
+                            const active = filterDraft.orderMode === opt.value
                             return (
                               <button
                                 key={opt.value}
                                 type="button"
                                 aria-pressed={active}
                                 onClick={() =>
-                                  setFilter((prev) => ({ ...prev, orderMode: opt.value }))
+                                  setFilterChanges((prev) => ({ ...prev, orderMode: opt.value }))
                                 }
                                 className="ui-choice"
                               >
@@ -619,9 +640,9 @@ export function Explore() {
                           </span>
                           <select
                             aria-label={t("Sắp xếp theo")}
-                            value={filter.sortBy}
+                            value={filterDraft.sortBy}
                             onChange={(e) =>
-                              setFilter((prev) => ({
+                              setFilterChanges((prev) => ({
                                 ...prev,
                                 sortBy: e.target.value as SortBy,
                               }))
@@ -642,9 +663,9 @@ export function Explore() {
                           </span>
                           <select
                             aria-label={t("Loại món")}
-                            value={filter.category ?? ''}
+                            value={filterDraft.category ?? ''}
                             onChange={(e) =>
-                              setFilter((prev) => ({
+                              setFilterChanges((prev) => ({
                                 ...prev,
                                 category: e.target.value === '' ? null : e.target.value,
                               }))
@@ -666,9 +687,9 @@ export function Explore() {
                           </span>
                           <select
                             aria-label={t("Khoảng cách tối đa")}
-                            value={filter.maxDistanceM ?? ''}
+                            value={filterDraft.maxDistanceM ?? ''}
                             onChange={(e) =>
-                              setFilter((prev) => ({
+                              setFilterChanges((prev) => ({
                                 ...prev,
                                 maxDistanceM:
                                   e.target.value === '' ? null : Number(e.target.value),
@@ -690,9 +711,9 @@ export function Explore() {
                           </span>
                           <select
                             aria-label={t("Chờ tại quầy tối đa")}
-                            value={filter.maxWaitSec ?? ''}
+                            value={filterDraft.maxWaitSec ?? ''}
                             onChange={(e) =>
-                              setFilter((prev) => ({
+                              setFilterChanges((prev) => ({
                                 ...prev,
                                 maxWaitSec:
                                   e.target.value === '' ? null : Number(e.target.value),
@@ -708,14 +729,28 @@ export function Explore() {
                           </select>
                         </label>
                       </div>
+                      <button type="submit" className="ui-button ui-button-primary mt-3 w-full">
+                        {t('Áp dụng bộ lọc', 'Apply filters')}
+                      </button>
                     </div>
-                  </section>
+                  </form>
 
-                  <section
+                  <form
                     id="deadline-options"
                     className="control-panel"
                     aria-label={t('Kịp giờ học')}
                     hidden={openControl !== 'deadline'}
+                    onSubmit={(event) => {
+                      event.preventDefault()
+                      const now = new Date()
+                      const startsAtMs = deadlineDraft.enabled
+                        ? nextClassStart(now, deadlineDraft.period).startsAtMs
+                        : null
+                      setFilter((previous) => ({ ...previous, now }))
+                      setDeadline({ options: deadlineDraft, startsAtMs })
+                      setOpenControl(null)
+                      deadlineButton.current?.focus()
+                    }}
                   >
                     <div className="deadline-heading">
                       <span>{t('Tính giờ đến lớp', 'Check class arrival time')}</span>
@@ -723,24 +758,24 @@ export function Explore() {
                         type="button"
                         data-testid="deadline-toggle"
                         aria-label={t('Tính giờ đến lớp', 'Check class arrival time')}
-                        aria-pressed={deadline.enabled}
-                        onClick={() => setDeadline((prev) => ({ ...prev, enabled: !prev.enabled }))}
+                        aria-pressed={deadlineDraft.enabled}
+                        onClick={() => setDeadlineDraft((prev) => ({ ...prev, enabled: !prev.enabled }))}
                         className="ui-choice"
                       >
-                        {deadline.enabled ? t("Đang bật") : t("Đang tắt")}
+                        {deadlineDraft.enabled ? t("Đang bật") : t("Đang tắt")}
                       </button>
                     </div>
-                    {deadline.enabled && (
+                    {deadlineDraft.enabled && (
                       <div className="control-body deadline-fields">
-                        <label className="deadline-classroom">
+                        <label className="deadline-wide">
                           <span className="field-label">
                             {t("Giảng đường tiết sau")}
                           </span>
                           <select
                             aria-label={t("Giảng đường tiết tiếp theo")}
-                            value={deadline.nextClass}
+                            value={deadlineDraft.nextClass}
                             onChange={(e) =>
-                              setDeadline((prev) => ({ ...prev, nextClass: e.target.value }))
+                              setDeadlineDraft((prev) => ({ ...prev, nextClass: e.target.value }))
                             }
                             className="ui-field"
                           >
@@ -751,28 +786,27 @@ export function Explore() {
                             ))}
                           </select>
                         </label>
-                        <label className="block">
-                          <span className="field-label">
-                            {t("Còn (phút)")}
-                          </span>
-                          <input
-                            id="deadline-available-min"
-                            type="number"
-                            inputMode="numeric"
-                            min={1}
-                            step={1}
-                            aria-label={t("Số phút còn lại")}
-                            aria-invalid={!isDeadlineAvailableValid}
-                            aria-describedby={isDeadlineAvailableValid ? undefined : 'deadline-available-hint'}
-                            value={deadlineDraft.availableMin}
-                            onChange={(e) =>
-                              setDeadlineDraft((prev) => ({
-                                ...prev,
-                                availableMin: e.target.value,
-                              }))
-                            }
-                            className="ui-field tabular-nums"
-                          />
+                        <label className="deadline-wide">
+                          <span id="deadline-period-label" className="field-label">{t('Tiết tiếp theo', 'Next period')}</span>
+                          <select
+                            required
+                            aria-labelledby="deadline-period-label"
+                            value={deadlineDraft.period}
+                            onChange={(event) => setDeadlineDraft((prev) => ({ ...prev, period: event.target.value }))}
+                            className="ui-field"
+                          >
+                            <option value="" disabled>{t('Chọn tiết', 'Select a period')}</option>
+                            <optgroup label={t('Buổi sáng', 'Morning')}>
+                              {CLASS_PERIODS.morning.map((time, index) => (
+                                <option key={time} value={time}>{t(`Tiết ${index + 1} · ${time}`, `Period ${index + 1} · ${time}`)}</option>
+                              ))}
+                            </optgroup>
+                            <optgroup label={t('Buổi chiều', 'Afternoon')}>
+                              {CLASS_PERIODS.afternoon.map((time, index) => (
+                                <option key={time} value={time}>{t(`Tiết ${index + 1} · ${time}`, `Period ${index + 1} · ${time}`)}</option>
+                              ))}
+                            </optgroup>
+                          </select>
                         </label>
                         <label className="block">
                           <span className="field-label">
@@ -816,19 +850,19 @@ export function Explore() {
                             className="ui-field tabular-nums"
                           />
                         </label>
-                        {!isDeadlineAvailableValid && (
-                          <p
-                            id="deadline-available-hint"
-                            role="alert"
-                            data-testid="deadline-available-hint"
-                            className="deadline-error"
-                          >
-                            {t("Nhập ít nhất 1 phút")}
+                        {draftIsTomorrow && (
+                          <p className="deadline-wide control-caption" role="status">
+                            {t('Tiết đã chọn bắt đầu vào ngày mai.', 'The selected period starts tomorrow.')}
                           </p>
                         )}
                       </div>
                     )}
-                  </section>
+                    <div className="control-body">
+                      <button type="submit" className="ui-button ui-button-primary w-full">
+                        {t('Xác nhận', 'Confirm')}
+                      </button>
+                    </div>
+                  </form>
 
                 </aside>
 
@@ -840,9 +874,15 @@ export function Explore() {
                     </div>
                   </div>
 
+                  {classStarted && (
+                    <p role="status" className="hours-notice text-sm">
+                      {t('Tiết bạn chọn đã bắt đầu.', 'Your selected period has started.')}
+                    </p>
+                  )}
+
                   {outsideHours && (
                     <p role="status" className="hours-notice text-sm">
-                      {t('Dự báo có từ 07:00 đến 00:00 giờ Việt Nam.', 'Forecasts are available from 07:00 to midnight Vietnam time.')}
+                      {t('Hiện chưa có ước tính thời gian chờ.', 'Wait estimates are currently unavailable.')}
                     </p>
                   )}
 
@@ -955,7 +995,7 @@ export function Explore() {
                             )}
 
                             {/* Class deadline badge */}
-                            {deadline.enabled && deadlineByStore.has(hit.store.store) && (() => {
+                            {deadlineByStore.has(hit.store.store) && (() => {
                               const dl = deadlineByStore.get(hit.store.store)!
                               return (
                                 <div

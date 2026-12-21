@@ -19,9 +19,22 @@ function vietnamTime(now) {
 }
 
 function baseQueue(wait, store, minute, weekday) {
-  const row = wait.state?.queue_s[store]?.[weekday]
+  const days = wait.state?.queue_s[store]
+  const row = days?.[weekday]
   if (!row?.length) return 0
-  const slot = Math.max(0, Math.min(row.length - 1, minute / wait.slot_minutes - wait.slot_start - 0.5))
+  const last = row.length - 1
+  const position = minute / wait.slot_minutes - wait.slot_start - 0.5
+  if (wait.slot_start === 0 && row.length * wait.slot_minutes === 24 * 60) {
+    if (position < 0) {
+      const previous = days[(weekday + 6) % 7]?.[last] ?? row[0]
+      return row[0] + position * (row[0] - previous)
+    }
+    if (position > last) {
+      const next = days[(weekday + 1) % 7]?.[0] ?? row[last]
+      return row[last] + (position - last) * (next - row[last])
+    }
+  }
+  const slot = Math.max(0, Math.min(last, position))
   const lower = Math.floor(slot)
   const next = Math.min(lower + 1, row.length - 1)
   return row[lower] + (row[next] - row[lower]) * (slot - lower)
