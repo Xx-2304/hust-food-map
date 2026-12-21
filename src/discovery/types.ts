@@ -191,6 +191,7 @@ export interface Filter {
 export type UnavailableReason =
   | 'closed'
   | 'outside_hours'
+  | 'missing_snapshot'
   | 'sold_out'
   | 'no_route'
   | 'over_budget'
@@ -212,6 +213,7 @@ export interface UnavailableStore {
 export type EmptyReasonCode =
   | 'closed'
   | 'outside_hours'
+  | 'missing_snapshot'
   | 'sold_out'
   | 'no_route'
   | 'over_budget'

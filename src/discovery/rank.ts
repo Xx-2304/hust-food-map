@@ -4,6 +4,7 @@ import {
   predictDemoTiming,
   predictLiveTiming,
   predictTrend10m,
+  toVietnamTime,
 } from './predict'
 import type {
   DiscoveryDataset,
@@ -64,15 +65,20 @@ function classifyDemoLoad(snapshot: StoreSnapshot | null): LoadLevel {
   return 'low'
 }
 
-function classifyLiveLoad(waitAtStoreSec: number | null, fallbackLoadSec: number | null): LoadLevel {
+function classifyLiveLoad(
+  waitAtStoreSec: number | null,
+  fallbackLoadSec: number | null,
+  meanBaseServiceSec: number,
+): LoadLevel {
   if (waitAtStoreSec !== null) {
     if (waitAtStoreSec >= 300) return 'high'
     if (waitAtStoreSec >= 120) return 'medium'
     return 'low'
   }
   if (fallbackLoadSec === null) return 'closed'
-  if (fallbackLoadSec >= 300) return 'high'
-  if (fallbackLoadSec >= 200) return 'medium'
+  const estimatedWaitSec = Math.max(0, fallbackLoadSec - meanBaseServiceSec)
+  if (estimatedWaitSec >= 300) return 'high'
+  if (estimatedWaitSec >= 120) return 'medium'
   return 'low'
 }
 
@@ -110,6 +116,7 @@ function buildEmptyReasons(
   unavailable: UnavailableStore[],
   feeExclusions: FeeExclusion[],
   maxVnd: number | null,
+  isLiveNowOutsideHours: boolean,
 ): EmptyReason[] {
   const grouped = new Map<UnavailableReason, string[]>()
   for (const entry of unavailable) {
@@ -119,7 +126,10 @@ function buildEmptyReasons(
   }
 
   const labelByReason: Record<UnavailableReason, string> = {
-    outside_hours: 'Hiện ngoài khung giờ phục vụ dự báo (07:00–18:00 giờ Việt Nam).',
+    outside_hours: isLiveNowOutsideHours
+      ? 'Hiện ngoài khung giờ phục vụ dự báo (07:00–18:00 giờ Việt Nam).'
+      : 'Bạn đang trong giờ bán nhưng thời gian đi bộ khiến bạn tới quán sau 18:00 (giờ đóng cửa).',
+    missing_snapshot: 'Không có dữ liệu ảnh chụp cho kịch bản hoặc mốc thời gian đã chọn.',
     closed: 'Một số quán phù hợp đang tạm đóng cửa.',
     sold_out: 'Món bạn tìm đang tạm hết tại quán phù hợp.',
     no_route: 'Không tìm thấy đường đi bộ nối từ điểm xuất phát đến quán.',
@@ -133,6 +143,7 @@ function buildEmptyReasons(
 
   const order: UnavailableReason[] = [
     'outside_hours',
+    'missing_snapshot',
     'closed',
     'sold_out',
     'no_route',
@@ -182,6 +193,11 @@ export function rank(
   const runStartUtc = runInfo ? runInfo.start_utc : Math.floor(filter.now.getTime() / 1000)
   const asOfUtcSec = filter.mode === 'demo' ? runStartUtc + filter.asOfSec : Math.floor(filter.now.getTime() / 1000)
   const trendNow = filter.mode === 'demo' ? new Date(asOfUtcSec * 1000) : filter.now
+  const openMin = waitTable.slot_start * waitTable.slot_minutes
+  const closeMin = (waitTable.slot_start + waitTable.slot_count) * waitTable.slot_minutes
+  const liveNowVn = toVietnamTime(filter.now)
+  const isLiveNowOutsideHours =
+    filter.mode === 'live' && (liveNowVn.minuteOfDay < openMin || liveNowVn.minuteOfDay >= closeMin)
 
   const menuByStore = new Map<string, MenuItem[]>()
   for (const item of data.menu) {
@@ -243,11 +259,13 @@ export function rank(
       ? { direction: 'closed', deltaSec: 0, label: 'Quán tạm đóng' }
       : predictTrend10m(waitTable, store.store, trendNow)
 
+    const meanBaseServiceSec =
+      storeItems.reduce((sum, item) => sum + item.service_s, 0) / storeItems.length
     const fallbackLoadLevel: LoadLevel = isDemoClosed
       ? 'closed'
       : filter.mode === 'demo'
         ? classifyDemoLoad(snapshot)
-        : classifyLiveLoad(null, liveLoadSec)
+        : classifyLiveLoad(null, liveLoadSec, meanBaseServiceSec)
 
     const pushUnavailable = (
       reason: UnavailableReason,
@@ -271,6 +289,27 @@ export function rank(
 
     if (isDemoClosed) {
       pushUnavailable('closed', 'Tạm đóng cửa', 'Quán hiện không mở bán trong kịch bản này.', 'closed')
+      continue
+    }
+
+    if (isLiveNowOutsideHours) {
+      pushUnavailable(
+        'outside_hours',
+        'Ngoài giờ bán (07:00–18:00)',
+        'Dự báo trực tiếp chỉ khả dụng trong khung 07:00–18:00 giờ Việt Nam.',
+        'closed',
+        { direction: 'closed', deltaSec: 0, label: 'Sắp đóng cửa / Ngoài giờ bán' },
+      )
+      continue
+    }
+
+    if (filter.mode === 'demo' && !snapshot) {
+      pushUnavailable(
+        'missing_snapshot',
+        'Thiếu dữ liệu kịch bản',
+        `Không có ảnh chụp dữ liệu cho kịch bản "${filter.run}" tại mốc ${filter.asOfSec} giây.`,
+        'closed',
+      )
       continue
     }
 
@@ -299,6 +338,7 @@ export function rank(
     }
 
     const affordableItems: MenuItem[] = []
+    const storeFeeExclusions: FeeExclusion[] = []
     let storeFeeExclusion: FeeExclusion | null = null
     for (const item of inStockItems) {
       const totalVnd = item.price_vnd + item.required_vnd
@@ -312,12 +352,13 @@ export function rank(
           requiredVnd: item.required_vnd,
           totalVnd,
         }
-        feeExclusions.push(exclusion)
+        storeFeeExclusions.push(exclusion)
         if (!storeFeeExclusion) storeFeeExclusion = exclusion
       }
     }
 
     if (affordableItems.length === 0) {
+      feeExclusions.push(...storeFeeExclusions)
       const detail =
         storeFeeExclusion && filter.maxVnd !== null
           ? `Giá niêm yết ${formatVnd(storeFeeExclusion.priceVnd)} + phụ phí bắt buộc ${formatVnd(storeFeeExclusion.requiredVnd)} = ${formatVnd(storeFeeExclusion.totalVnd)} (vượt ${formatVnd(filter.maxVnd)}).`
@@ -332,15 +373,13 @@ export function rank(
     for (const item of affordableItems) {
       const timing =
         filter.mode === 'demo'
-          ? snapshot
-            ? predictDemoTiming(
-                snapshot,
-                walk.walkSec,
-                item.service_s,
-                asOfUtcSec,
-                data.meta.final_handoff_s,
-              )
-            : null
+          ? predictDemoTiming(
+              snapshot!,
+              walk.walkSec,
+              item.service_s,
+              asOfUtcSec,
+              data.meta.final_handoff_s,
+            )
           : predictLiveTiming(waitTable, filter.now, walk.walkSec, item.item, item.service_s)
 
       if (timing) {
@@ -353,13 +392,22 @@ export function rank(
     }
 
     if (timedCandidates.length === 0) {
-      pushUnavailable(
-        'outside_hours',
-        'Ngoài giờ bán (07:00–18:00)',
-        'Dự báo trực tiếp chỉ khả dụng trong khung 07:00–18:00 giờ Việt Nam.',
-        'closed',
-        { direction: 'closed', deltaSec: 0, label: 'Sắp đóng cửa / Ngoài giờ bán' },
-      )
+      if (filter.mode === 'live' && liveNowVn.minuteOfDay + walk.walkSec / 60 >= closeMin) {
+        pushUnavailable(
+          'outside_hours',
+          'Sắp đóng cửa (không kịp tới nơi)',
+          'Thời gian đi bộ khiến bạn tới quán sau 18:00, ngoài giờ bán (07:00–18:00).',
+          'closed',
+          { direction: 'closed', deltaSec: 0, label: 'Sắp đóng cửa / Ngoài giờ bán' },
+        )
+      } else {
+        pushUnavailable(
+          'missing_snapshot',
+          'Thiếu dữ liệu dự báo',
+          'Không tìm thấy bảng dự báo trực tiếp cho món phù hợp của quán này.',
+          'closed',
+        )
+      }
       continue
     }
 
@@ -383,7 +431,7 @@ export function rank(
     const loadLevel: LoadLevel =
       filter.mode === 'demo'
         ? classifyDemoLoad(snapshot)
-        : classifyLiveLoad(best.timing.walkIn.waitAtStoreSec, liveLoadSec)
+        : classifyLiveLoad(best.timing.walkIn.waitAtStoreSec, liveLoadSec, meanBaseServiceSec)
 
     hits.push({
       store,
@@ -453,7 +501,9 @@ export function rank(
   }
 
   const emptyReasons =
-    hits.length === 0 ? buildEmptyReasons(unavailable, feeExclusions, filter.maxVnd) : []
+    hits.length === 0
+      ? buildEmptyReasons(unavailable, feeExclusions, filter.maxVnd, isLiveNowOutsideHours)
+      : []
 
   return { hits, unavailable, emptyReasons }
 }
