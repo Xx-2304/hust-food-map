@@ -1,8 +1,7 @@
 export type PreorderReceipt = {
   id: string
   storeName: string
-  itemName: string
-  quantity: number
+  items: { itemName: string; quantity: number; totalVnd: number }[]
   totalVnd: number
   note: string
   orderedAtMs: number
@@ -11,14 +10,29 @@ export type PreorderReceipt = {
 
 const receiptKeyPrefix = 'hust-food-map-receipt:'
 
-export function isPreorderReceipt(value: unknown): value is PreorderReceipt {
+function isReceiptItem(value: unknown): value is PreorderReceipt['items'][number] {
   if (typeof value !== 'object' || value === null) return false
+  const item = value as Partial<PreorderReceipt['items'][number]>
+  return typeof item.itemName === 'string' && typeof item.quantity === 'number' &&
+    Number.isInteger(item.quantity) && item.quantity > 0 && Number.isFinite(item.totalVnd)
+}
+
+export function parsePreorderReceipt(value: unknown): PreorderReceipt | null {
+  if (typeof value !== 'object' || value === null) return null
   const receipt = value as Partial<PreorderReceipt>
-  return typeof receipt.id === 'string' && /^[a-f0-9]{32}$/.test(receipt.id) &&
-    typeof receipt.storeName === 'string' && typeof receipt.itemName === 'string' &&
-    Number.isInteger(receipt.quantity) && Number.isFinite(receipt.totalVnd) &&
-    typeof receipt.note === 'string' &&
-    Number.isFinite(receipt.orderedAtMs) && Number.isFinite(receipt.readyAtMs)
+  if (typeof receipt.id !== 'string' || !/^[a-f0-9]{32}$/.test(receipt.id) ||
+    typeof receipt.storeName !== 'string' || typeof receipt.note !== 'string' ||
+    typeof receipt.totalVnd !== 'number' || !Number.isFinite(receipt.totalVnd) ||
+    typeof receipt.orderedAtMs !== 'number' || !Number.isFinite(receipt.orderedAtMs) ||
+    typeof receipt.readyAtMs !== 'number' || !Number.isFinite(receipt.readyAtMs)) return null
+
+  const items = receipt.items ?? (isReceiptItem(value)
+    ? [{ itemName: value.itemName, quantity: value.quantity, totalVnd: value.totalVnd }]
+    : null)
+  if (!Array.isArray(items) || !items.length || !items.every(isReceiptItem)) return null
+
+  const { id, storeName, totalVnd, note, orderedAtMs, readyAtMs } = receipt
+  return { id, storeName, items, totalVnd, note, orderedAtMs, readyAtMs }
 }
 
 export function savePreorderReceipt(receipt: PreorderReceipt): boolean {
@@ -35,8 +49,8 @@ export function loadPreorderReceipts(): PreorderReceipt[] {
   for (const key of Object.keys(localStorage)) {
     if (!key.startsWith(receiptKeyPrefix)) continue
     try {
-      const receipt: unknown = JSON.parse(localStorage.getItem(key) ?? 'null')
-      if (isPreorderReceipt(receipt) && key === receiptKeyPrefix + receipt.id) receipts.push(receipt)
+      const receipt = parsePreorderReceipt(JSON.parse(localStorage.getItem(key) ?? 'null'))
+      if (receipt && key === receiptKeyPrefix + receipt.id) receipts.push(receipt)
     } catch {
       // An unreadable entry should not hide the other receipts.
     }

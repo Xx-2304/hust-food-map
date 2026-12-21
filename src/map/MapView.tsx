@@ -385,7 +385,7 @@ export function MapView({
               <div className="mt-2 forecast-grid text-xs">
                 <div className="forecast-option">
                   <span className="block forecast-label">
-                    {t("Đặt trước ngay")}
+                    {t('Đặt trước ngay · 1 phần', 'Pre-order now · 1 portion')}
                   </span>
                   <span className="block font-bold tabular-nums">
                     {t("Nhận", "Ready at")} {formatVnClock(selectedHit.timing.preOrder.readyAtUtcSec)}
@@ -393,7 +393,7 @@ export function MapView({
                 </div>
                 <div className="forecast-option">
                   <span className="block forecast-label">
-                    {t("Gọi tại quán")}
+                    {t('Gọi tại quán · 1 phần', 'Order at the shop · 1 portion')}
                   </span>
                   <span className="block font-bold tabular-nums">
                     {t("Nhận", "Ready at")} {formatVnClock(selectedHit.timing.walkIn.readyAtUtcSec)}

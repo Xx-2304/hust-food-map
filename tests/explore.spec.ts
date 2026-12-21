@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { schedulePortions } from '../shared/preorderSchedule.mjs'
 
 test.use({ viewport: { width: 360, height: 800 } })
 
@@ -16,7 +17,7 @@ test('shows places and wait estimates in the evening', async ({ page }) => {
   const activity = cards.first().getByRole('definition').first()
   await expect(activity).toHaveText(/^[0-9]+$/)
   await expect(cards.first()).toContainText('Đang đợi')
-  await expect(cards.first()).toContainText('Chờ hiện tại')
+  await expect(cards.first()).toContainText('Chờ đơn mới')
   await expect(page.getByText(/100\.000 đơn hàng|sai số trung bình|ca trưa 11:30/)).toHaveCount(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
 })
@@ -101,18 +102,35 @@ test('has a settings gear and remembers the selected language after reload', asy
   await expect(page.getByRole('searchbox', { name: 'Tìm món hoặc quán' })).toBeVisible()
 })
 
-test('submits only after confirmation and keeps the receipt in local order history', async ({ page }) => {
+test('orders multiple menu dishes with typed quantities and keeps all lines in history', async ({ page }) => {
   let submissions = 0
   let orderId = ''
+  await page.route('**/api/preorders/estimate', async (route) => {
+    const { items } = route.request().postDataJSON()
+    const estimatedAtMs = Date.parse('2026-12-21T12:15:00Z')
+    const portions = items.flatMap((line: { item: string; quantity: number }) =>
+      Array<number>(line.quantity).fill(line.item.endsWith('-1') ? 155 : 170))
+    const reservations = schedulePortions(Array<number>(4).fill(estimatedAtMs), portions)
+    const readyAtMs = Math.max(...reservations.map((reservation) => reservation.endsAtMs)) + 10_000
+    await route.fulfill({ json: { estimatedAtMs, readyAtMs } })
+  })
   await page.route('**/api/preorders', async (route) => {
     const order = route.request().postDataJSON()
-    expect(order).toMatchObject({ store: 'osm-way-708550660', quantity: 2, note: 'Ít cay' })
+    expect(order).toMatchObject({ store: 'osm-way-708550660', note: 'Ít cay' })
+    expect(order.items).toEqual([
+      { item: 'osm-way-708550660-1', quantity: 7 },
+      { item: 'osm-way-708550660-2', quantity: 3 },
+    ])
     expect(order.id).toMatch(/^[a-f0-9]{32}$/)
     orderId = order.id.toUpperCase()
     submissions += 1
     await route.fulfill({ status: 201, json: {
-      id: order.id, storeName: 'Kombo', itemName: 'Cơm gà', quantity: order.quantity, note: order.note,
-      totalVnd: 80000, orderedAtMs: Date.parse('2026-12-21T12:15:00Z'), readyAtMs: Date.parse('2026-12-21T12:20:00Z'),
+      id: order.id, storeName: 'Kombo', note: order.note,
+      items: [
+        { itemName: 'Cơm bình dân thịt kho', quantity: 7, totalVnd: 273000 },
+        { itemName: 'Cơm suất sườn nướng', quantity: 3, totalVnd: 129000 },
+      ],
+      totalVnd: 402000, orderedAtMs: Date.parse('2026-12-21T12:15:00Z'), readyAtMs: Date.parse('2026-12-21T12:23:10Z'),
     } })
   })
   await page.goto('/')
@@ -121,28 +139,42 @@ test('submits only after confirmation and keeps the receipt in local order histo
   await history.click()
   await expect(page.getByRole('dialog')).toContainText('Chưa có đơn nào')
   await page.getByRole('button', { name: 'Xong' }).click()
-  await card.getByRole('button', { name: 'Đặt trước', exact: true }).click()
+  await card.getByRole('button', { name: 'Chi tiết & thực đơn' }).click()
+  const menu = page.getByRole('region', { name: 'Thực đơn', exact: true })
+  await menu.getByRole('button', { name: 'Chọn Cơm bình dân thịt kho', exact: true }).click()
+  await menu.getByRole('button', { name: 'Chọn Cơm suất sườn nướng', exact: true }).click()
+  await menu.getByRole('button', { name: 'Đặt 2 món' }).click()
   const dialog = page.getByRole('dialog')
   await expect(dialog.getByText('Tổng cộng')).toBeVisible()
-  await dialog.getByLabel('Số phần').selectOption('2')
+  await expect(dialog.getByRole('status')).toContainText('3 phút')
+  await dialog.getByRole('combobox', { name: /Thêm món/ }).selectOption('osm-way-708550660-3')
+  await dialog.getByRole('button', { name: 'Bỏ Cơm rang trứng' }).click()
+  await dialog.getByRole('spinbutton', { name: 'Số phần Cơm bình dân thịt kho' }).fill('7')
+  await dialog.getByRole('spinbutton', { name: 'Số phần Cơm suất sườn nướng' }).fill('3')
+  await expect(dialog.getByText('402.000đ', { exact: true })).toBeVisible()
+  await expect(dialog.getByRole('status')).toContainText('8 phút 10 giây')
   await dialog.getByLabel('Ghi chú (không bắt buộc)').fill('Ít cay')
   await dialog.getByRole('button', { name: 'Thanh toán bằng QR' }).click()
   await expect(dialog.getByRole('heading', { name: 'Xác nhận đơn' })).toBeVisible()
+  await expect(dialog.getByRole('status')).toContainText('8 phút 10 giây')
   await expect(dialog.getByRole('img', { name: 'Mã QR', exact: true })).toBeVisible()
   await expect(dialog.getByText(/mô phỏng|YouTube|demo/i)).toHaveCount(0)
   expect(submissions).toBe(0)
   await dialog.getByRole('button', { name: 'Xác nhận đơn' }).click()
   await expect(dialog.getByRole('heading', { name: 'Đặt trước thành công' })).toBeVisible()
   await expect(dialog.getByRole('heading', { name: 'Phiếu đặt món' })).toBeVisible()
-  await expect(dialog).toContainText('19:20')
+  await expect(dialog).toContainText('19:23')
   await expect(dialog).toContainText(orderId)
   await expect(dialog).toContainText('Ít cay')
+  await expect(dialog).toContainText('7 × Cơm bình dân thịt kho')
+  await expect(dialog).toContainText('3 × Cơm suất sườn nướng')
   expect(submissions).toBe(1)
 
   await page.reload()
   await history.click()
   await expect(dialog.getByRole('heading', { name: 'Lịch sử đặt món' })).toBeVisible()
-  await dialog.getByText('Kombo · Cơm gà', { exact: true }).click()
+  await dialog.getByText('Kombo · Cơm bình dân thịt kho +1 món', { exact: true }).click()
   await expect(dialog.getByText(orderId, { exact: true })).toBeVisible()
   await expect(dialog.getByText('Ít cay', { exact: true })).toBeVisible()
+  await expect(dialog).toContainText('3 × Cơm suất sườn nướng')
 })

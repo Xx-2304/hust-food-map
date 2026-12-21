@@ -1,3 +1,5 @@
+import type { LaneReservation } from '../../shared/preorderSchedule.mjs'
+
 export type NodeKind = 'CLASSROOM' | 'GATE' | 'JUNCTION' | 'STORE'
 
 export interface CampusNode {
@@ -120,6 +122,7 @@ export interface ScheduledPreorder {
   startsAtMs: number
   readyAtMs: number
   prepSec: number
+  reservations?: LaneReservation[] | null
 }
 
 export interface PreorderLoad {
@@ -134,6 +137,8 @@ export interface StoreActivity {
   waiting: number
   waitSec: number
   activePreorders: number
+  preorderDelaySec: number
+  latestPreorder: { readyAtMs: number; remainingSec: number } | null
 }
 
 export interface LearnedState {

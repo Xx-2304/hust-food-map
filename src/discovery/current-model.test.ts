@@ -62,25 +62,52 @@ describe('current campus forecast artifacts', () => {
     expect(normalizeVi(result.hits[0].item.name)).toContain('bun')
   })
 
-  it('accounts for confirmed orders in waiting counts and both timing options', () => {
+  it('separates an active order’s pickup time from the extra wait for a new order', () => {
     const dish = dishes.get('osm-way-708550660')!
     const now = new Date('2026-12-21T12:30:00Z')
     const load = {
       lanes: 6,
       orders: [{
         store: dish.store, startsAtMs: now.getTime() + 60000,
-        readyAtMs: now.getTime() + 300000, prepSec: 240,
+        readyAtMs: now.getTime() + 1200000, prepSec: 1140,
       }],
     }
     const before = estimateStoreActivity(model, dish.store, now)!
     const after = estimateStoreActivity(model, dish.store, now, load)!
     expect(after.waiting).toBe(before.waiting + 1)
-    expect(after.waitSec).toBe(before.waitSec + 40)
+    expect(after.waitSec).toBe(before.waitSec + 190)
     expect(after.activePreorders).toBe(1)
+    expect(after.preorderDelaySec).toBe(190)
+    expect(after.latestPreorder).toEqual({ readyAtMs: now.getTime() + 1200000, remainingSec: 1200 })
+    const afterPickup = new Date(now.getTime() + 1200000)
+    expect(estimateStoreActivity(model, dish.store, afterPickup, load)).toEqual(
+      estimateStoreActivity(model, dish.store, afterPickup),
+    )
     const initial = predictLiveTiming(model, now, 60, dish.item, dish.service_s, dish.store)!
     const updated = predictLiveTiming(model, now, 60, dish.item, dish.service_s, dish.store, load)!
     expect(updated.walkIn.totalSec).toBeGreaterThan(initial.walkIn.totalSec)
     expect(updated.preOrder.totalSec).toBeGreaterThan(initial.preOrder.totalSec)
+  })
+
+  it('uses the first free station and removes extra wait as stations finish', () => {
+    const store = 'osm-way-708550660'
+    const now = new Date('2026-12-21T20:00:00Z')
+    const startsAtMs = now.getTime()
+    const firstFinishes = startsAtMs + 90_000
+    const orders = [{
+      store, startsAtMs, readyAtMs: startsAtMs + 130_000, prepSec: 220,
+      reservations: [
+        { lane: 0, startsAtMs, endsAtMs: firstFinishes },
+        { lane: 1, startsAtMs, endsAtMs: startsAtMs + 120_000 },
+      ],
+    }]
+    const base = getStoreLoadSec(model, store, now)!
+    expect(getStoreLoadSec(model, store, now, { orders, lanes: 3 })).toBe(base)
+    expect(getStoreLoadSec(model, store, now, { orders, lanes: 2 })).toBe(Math.max(base, 90))
+    const firstRelease = new Date(firstFinishes)
+    expect(getStoreLoadSec(model, store, firstRelease, { orders, lanes: 2 })).toBe(
+      getStoreLoadSec(model, store, firstRelease),
+    )
   })
 
   it('keeps timing and trends available when an arrival crosses midnight', () => {

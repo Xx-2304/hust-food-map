@@ -1,5 +1,6 @@
 import { vietnamese, type Translate } from '../translations'
 import { formatDuration } from './formatValues'
+import { laneAvailability } from '../../shared/preorderSchedule.mjs'
 import type { DualTiming, PreorderLoad, StoreActivity, StoreSnapshot, Trend10m, WaitTable } from './types'
 
 export const FINAL_HANDOFF_S = 10
@@ -100,20 +101,26 @@ export function getLearnedStoreState(waitTable: WaitTable, store: string, now: D
   return { orders, busyStations, waiting }
 }
 
-function preorderPressure(load: PreorderLoad | undefined, time: Date) {
+function preorderPressure(load: PreorderLoad | undefined, time: Date, baseWaitSec = 0) {
   const now = time.getTime()
   let active = 0
   let waiting = 0
-  let workSec = 0
+  let queueSec = 0
+  let latestReadyAtMs: number | null = null
   if (load) {
     for (const order of load.orders) {
       if (order.readyAtMs <= now) continue
       active += 1
       if (order.startsAtMs > now) waiting += 1
-      workSec += Math.min(order.prepSec, (order.readyAtMs - now) / 1000)
+      latestReadyAtMs = Math.max(latestReadyAtMs ?? now, order.readyAtMs)
+    }
+    if (active > 0) {
+      const baselineSec = Math.round(baseWaitSec)
+      const availableAt = laneAvailability(load.orders, load.lanes, now, baselineSec)
+      queueSec = Math.ceil((Math.min(...availableAt) - now) / 1000) - baselineSec
     }
   }
-  return { active, waiting, queueSec: Math.ceil(workSec / (load?.lanes || 1)) }
+  return { active, waiting, queueSec, latestReadyAtMs }
 }
 
 export function estimateStoreActivity(
@@ -126,12 +133,17 @@ export function estimateStoreActivity(
   if (!state || state.waiting === null) return null
   const wait = queueAt(waitTable, store, now)
   if (wait === null) return null
-  const preorder = preorderPressure(load, now)
+  const preorder = preorderPressure(load, now, wait)
   return {
     arrivals: Math.round(state.orders),
     waiting: Math.round(state.waiting) + preorder.waiting,
     waitSec: Math.round(wait) + preorder.queueSec,
     activePreorders: preorder.active,
+    preorderDelaySec: preorder.queueSec,
+    latestPreorder: preorder.latestReadyAtMs === null ? null : {
+      readyAtMs: preorder.latestReadyAtMs,
+      remainingSec: Math.ceil((preorder.latestReadyAtMs - now.getTime()) / 1000),
+    },
   }
 }
 
@@ -144,7 +156,7 @@ export function getStoreLoadSec(waitTable: WaitTable, store: string, now: Date, 
   const value = waitTable.state
     ? queueAt(waitTable, store, now)
     : interpolateTable(waitTable.store_load_s, store, weekday, minuteOfDay, waitTable)
-  return value === null ? null : Math.max(0, Math.round(value)) + preorderPressure(load, now).queueSec
+  return value === null ? null : Math.max(0, Math.round(value)) + preorderPressure(load, now, value).queueSec
 }
 
 export function predictLiveTiming(
@@ -179,8 +191,8 @@ export function predictLiveTiming(
     return null
   }
 
-  const predReadySec = Math.max(0, Math.round(rawReady)) + preorderPressure(load, now).queueSec
-  const predCompletedSec = Math.max(0, Math.round(rawCompleted)) + preorderPressure(load, arrival).queueSec
+  const predReadySec = Math.max(0, Math.round(rawReady)) + preorderPressure(load, now, nowQueue ?? 0).queueSec
+  const predCompletedSec = Math.max(0, Math.round(rawCompleted)) + preorderPressure(load, arrival, arrivalQueue ?? 0).queueSec
   const finalHandoffSec = waitTable.final_handoff_s
   const baseUtcSec = Math.floor(now.getTime() / 1000)
 
@@ -294,7 +306,7 @@ export function predictTrend10m(
   }
 
   const deltaSec = Math.round(loadNext - loadNow +
-    preorderPressure(load, nextTime).queueSec - preorderPressure(load, now).queueSec)
+    preorderPressure(load, nextTime, loadNext).queueSec - preorderPressure(load, now, loadNow).queueSec)
   if (deltaSec >= TREND_THRESHOLD_S) {
     return {
       direction: 'rising',

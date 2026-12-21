@@ -14,8 +14,17 @@ export function OrderReceipt({ receipt }: { receipt: PreorderReceipt }) {
       <dd className="order-receipt-code">{receipt.id.toUpperCase()}</dd>
       <dt>{t('Quán', 'Shop')}</dt>
       <dd>{receipt.storeName}</dd>
-      <dt>{t('Món ăn', 'Dish')}</dt>
-      <dd>{receipt.quantity} × {receipt.itemName}</dd>
+      <dt>{t('Món ăn', 'Dishes')}</dt>
+      <dd>
+        <ul className="receipt-items">
+          {receipt.items.map((item, index) => (
+            <li key={index}>
+              <span>{item.quantity} × {item.itemName}</span>
+              <span>{formatVnd(item.totalVnd, t)}</span>
+            </li>
+          ))}
+        </ul>
+      </dd>
       <dt>{t('Tổng cộng', 'Total')}</dt>
       <dd><strong>{formatVnd(receipt.totalVnd, t)}</strong></dd>
       <dt>{t('Đặt lúc', 'Ordered at')}</dt>
