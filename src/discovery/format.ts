@@ -73,9 +73,9 @@ export function formatDurationCompact(seconds: number): string {
   const safe = Math.max(0, Math.round(seconds))
   const mins = Math.floor(safe / 60)
   const secs = safe % 60
-  if (mins === 0) return `${secs}g`
+  if (mins === 0) return `${secs}s`
   if (secs === 0) return `${mins}p`
-  return `${mins}p${String(secs).padStart(2, '0')}g`
+  return `${mins}p${String(secs).padStart(2, '0')}s`
 }
 
 export function formatVnClock(utcSec: number): string {

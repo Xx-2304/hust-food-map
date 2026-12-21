@@ -61,9 +61,10 @@ test.describe('Explore student discovery UI', () => {
     await expect(cards.nth(0)).toContainText('Cơm Sân Trường')
     await expect(cards.nth(0)).toContainText('xa hơn')
 
-    // Cơm Sân Trường displays wait time and pre-order departure hint
+    // Cơm Sân Trường displays wait time (using unambiguous 's' for seconds) and pre-order departure hint
+    await expect(cards.nth(0)).toContainText('Đi 4p21s + chờ 0s + làm 2p30s')
     const storeACard = page.getByTestId('store-card-A')
-    await expect(storeACard).toContainText('chờ')
+    await expect(storeACard).toContainText('Đi 1p08s + chờ 13p52s + làm 3p')
     await expect(storeACard).toContainText('Xuất phát sau')
 
     // Switch timestamp to 11:45: queue clears and Cơm Sân Trường returns to #1
