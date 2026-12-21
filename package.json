@@ -2,18 +2,18 @@
   "name": "hust-food-map",
   "version": "1.0.0",
   "private": true,
-  "description": "HUST Food Map V1 - 10 quán giả lập trên bản đồ OpenStreetMap với dự báo 2 chế độ và xu hướng 10 phút tới",
+  "description": "HUST Food Map - Địa điểm quanh Bách khoa và dự báo mô phỏng theo giờ Việt Nam",
   "directories": {
     "doc": "docs",
     "test": "tests"
   },
   "scripts": {
     "dev": "vite",
-    "data": "py -3 -m tools.export",
-    "train": "py -3 -m tools.train_wait",
+    "data": "python3 -m tools.current_model --catalog-only",
+    "train": "python3 -m tools.current_model",
     "test": "vitest run",
     "test:e2e": "playwright test",
-    "build": "npm run data && tsc --noEmit && vite build"
+    "build": "tsc --noEmit && vite build"
   },
   "keywords": [],
   "author": "",

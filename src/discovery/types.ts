@@ -22,6 +22,8 @@ export interface Store {
   closes_local: string
   handoff_s: number
   store_type: string
+  address?: string
+  source_url?: string
   node: string
 }
 
@@ -110,6 +112,23 @@ export interface WaitMetrics {
   single_portion_test_mae_s: number
 }
 
+export interface LearnedState {
+  queue_s: Record<string, number[][]>
+  orders_15m: Record<string, number[][]>
+  busy_stations: Record<string, number[][]>
+  noise_s: Record<string, number>
+}
+
+export interface StateMetrics {
+  order_rows: number
+  min_orders_per_store_day: number
+  days: number
+  train_days: number
+  validation_days: number
+  test_days: number
+  test_state_errors: Record<string, { mae: number; baseline_mae: number }>
+}
+
 export interface WaitTable {
   version: string
   source: string
@@ -118,7 +137,8 @@ export interface WaitTable {
   slot_start: number
   slot_count: number
   slot_minutes: number
-  metrics: WaitMetrics
+  metrics: WaitMetrics | StateMetrics
+  state?: LearnedState
   ready_s: Record<string, number[][]>
   completed_s: Record<string, number[][]>
   store_load_s: Record<string, number[][]>
@@ -201,6 +221,7 @@ export type UnavailableReason =
 export interface UnavailableStore {
   store: string
   name: string
+  address?: string
   node: string
   reason: UnavailableReason
   label: string

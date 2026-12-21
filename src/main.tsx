@@ -1,6 +1,7 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './styles.css'
+import { LanguageProvider } from './i18n'
 import { Explore } from './discovery/Explore'
 
 const rootElement = document.getElementById('root')
@@ -10,6 +11,8 @@ if (!rootElement) {
 
 createRoot(rootElement).render(
   <StrictMode>
-    <Explore />
+    <LanguageProvider>
+      <Explore />
+    </LanguageProvider>
   </StrictMode>,
 )

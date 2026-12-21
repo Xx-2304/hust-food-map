@@ -1,0 +1,192 @@
+{
+  "source": "https://api.openstreetmap.org/api/0.6/map.json?bbox=105.8378,20.9994,105.8520,21.0110",
+  "attribution": "© OpenStreetMap contributors",
+  "license": "https://www.openstreetmap.org/copyright",
+  "retrieved_on": "2026-12-21",
+  "places": [
+    {
+      "osm_type": "node",
+      "osm_id": 6483376386,
+      "name": "Cà Phê Góc Phố",
+      "category": "cafe",
+      "lat": 21.0063325,
+      "lng": 105.8456847,
+      "address": "Trần Đại Nghĩa"
+    },
+    {
+      "osm_type": "node",
+      "osm_id": 6657842582,
+      "name": "Cà Phê Maxx",
+      "category": "cafe",
+      "lat": 21.0023563,
+      "lng": 105.8449077,
+      "address": "119 Trần Đại Nghĩa",
+      "address_source": "https://vietnam-streets.openalfa.com/streets/ph%E1%BB%91-tr%E1%BA%A7n-d%E1%BA%A1i-nghia-hai-ba-trung-district-hanoi"
+    },
+    {
+      "osm_type": "way",
+      "osm_id": 708521401,
+      "name": "Highlands Coffee",
+      "category": "cafe",
+      "lat": 21.0048706,
+      "lng": 105.8458791,
+      "address": "Trần Đại Nghĩa"
+    },
+    {
+      "osm_type": "way",
+      "osm_id": 708550660,
+      "name": "Kombo",
+      "category": "restaurant",
+      "lat": 21.0021897,
+      "lng": 105.8446163,
+      "address": "46 Trần Đại Nghĩa",
+      "website": "https://kombo.vn/danh-sach-cua-hang/com-nieu-singapore-kombo-46-tran-dai-nghia"
+    },
+    {
+      "osm_type": "way",
+      "osm_id": 824889327,
+      "name": "Nhà ăn A1-5",
+      "category": "restaurant",
+      "lat": 21.0043867,
+      "lng": 105.8476002,
+      "address": "15 Phố Tạ Quang Bửu"
+    },
+    {
+      "osm_type": "way",
+      "osm_id": 1211287036,
+      "name": "Mixue",
+      "category": "cafe",
+      "lat": 21.0032166,
+      "lng": 105.8445024,
+      "address": "2A Phố Trần Đại Nghĩa"
+    },
+    {
+      "osm_type": "way",
+      "osm_id": 1219506439,
+      "name": "Căng tin B5-9",
+      "category": "restaurant",
+      "lat": 21.00624,
+      "lng": 105.8471202,
+      "address": "Khu nhà B5–B9, ký túc xá Đại học Bách khoa Hà Nội"
+    },
+    {
+      "osm_type": "node",
+      "osm_id": 11254919071,
+      "name": "Cafe Mộc",
+      "category": "cafe",
+      "lat": 21.0057539,
+      "lng": 105.8458586,
+      "address": "75 Phố Trần Đại Nghĩa"
+    },
+    {
+      "osm_type": "node",
+      "osm_id": 11254919076,
+      "name": "Bún Ốc Chuối Đậu",
+      "category": "restaurant",
+      "lat": 21.0059567,
+      "lng": 105.8458379,
+      "address": "75 Trần Đại Nghĩa",
+      "address_source": "https://vietnam-streets.openalfa.com/streets/ph%E1%BB%91-tr%E1%BA%A7n-d%E1%BA%A1i-nghia-hai-ba-trung-district-hanoi"
+    },
+    {
+      "osm_type": "node",
+      "osm_id": 11830396516,
+      "name": "Nhà ăn sinh viên quốc tế",
+      "category": "restaurant",
+      "lat": 21.0054326,
+      "lng": 105.8464094,
+      "address": "Khu ký túc xá Đại học Bách khoa Hà Nội"
+    },
+    {
+      "osm_type": "node",
+      "osm_id": 6224015609,
+      "name": "Lotteria",
+      "category": "fast_food",
+      "lat": 21.0019669,
+      "lng": 105.8452337,
+      "address": "135 Trần Đại Nghĩa",
+      "address_source": "https://vietnam-streets.openalfa.com/streets/ph%E1%BB%91-tr%E1%BA%A7n-d%E1%BA%A1i-nghia-hai-ba-trung-district-hanoi"
+    },
+    {
+      "osm_type": "node",
+      "osm_id": 11335544623,
+      "name": "Popeyes",
+      "category": "fast_food",
+      "lat": 21.0019966,
+      "lng": 105.8463038,
+      "address": "104 Phố Lê Thanh Nghị"
+    },
+    {
+      "osm_type": "node",
+      "osm_id": 13617030701,
+      "name": "Katinat",
+      "category": "cafe",
+      "lat": 21.0016875,
+      "lng": 105.8449428,
+      "address": "59–67 Lê Thanh Nghị"
+    },
+    {
+      "osm_type": "way",
+      "osm_id": 1214358075,
+      "name": "Bò tơ quán Mộc",
+      "category": "restaurant",
+      "lat": 21.0101808,
+      "lng": 105.84767,
+      "address": "2 Phố Hoa Lư"
+    },
+    {
+      "osm_type": "node",
+      "osm_id": 11015659150,
+      "name": "Bánh Tráng Phú Cường cơ sở 5",
+      "category": "restaurant",
+      "lat": 21.0092132,
+      "lng": 105.8489241,
+      "address": "340 Phố Bà Triệu"
+    },
+    {
+      "osm_type": "node",
+      "osm_id": 11672848991,
+      "name": "Bánh Mì Giò Chả Dũng Hạnh",
+      "category": "fast_food",
+      "lat": 21.0098397,
+      "lng": 105.8500823,
+      "address": "20 Phố Lê Đại Hành"
+    },
+    {
+      "osm_type": "node",
+      "osm_id": 12969157885,
+      "name": "Tak Coffee",
+      "category": "cafe",
+      "lat": 21.0075025,
+      "lng": 105.8391538,
+      "address": "7 Phố Đào Duy Anh"
+    },
+    {
+      "osm_type": "node",
+      "osm_id": 11685045538,
+      "name": "Bún Ốc Chúc Thúy",
+      "category": "restaurant",
+      "lat": 21.0094979,
+      "lng": 105.8508568,
+      "address": "109 Phố Mai Hắc Đế"
+    },
+    {
+      "osm_type": "node",
+      "osm_id": 9669902669,
+      "name": "The Sipping Bar",
+      "category": "cafe",
+      "lat": 21.0084093,
+      "lng": 105.8449194,
+      "address": "Đường Đại Cồ Việt"
+    },
+    {
+      "osm_type": "node",
+      "osm_id": 6658873511,
+      "name": "KFC",
+      "category": "fast_food",
+      "lat": 20.9999658,
+      "lng": 105.8506201,
+      "address": "373 Phố Bạch Mai"
+    }
+  ]
+}

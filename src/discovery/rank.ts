@@ -1,5 +1,8 @@
+import { vietnamese, type Translate } from '../translations'
+import { formatDuration, formatVnd } from './formatValues'
 import { route } from '../map/route'
 import {
+  getLearnedStoreState,
   getStoreLoadSec,
   predictDemoTiming,
   predictLiveTiming,
@@ -33,19 +36,6 @@ export function normalizeVi(text: string): string {
     .toLowerCase()
     .trim()
     .replace(/\s+/g, ' ')
-}
-
-function formatVnd(amount: number): string {
-  return `${Math.round(amount).toLocaleString('vi-VN')}đ`
-}
-
-function formatDuration(seconds: number): string {
-  const safe = Math.max(0, Math.round(seconds))
-  const mins = Math.floor(safe / 60)
-  const secs = safe % 60
-  if (mins === 0) return `${secs} giây`
-  if (secs === 0) return `${mins} phút`
-  return `${mins} phút ${secs} giây`
 }
 
 function modeTotalSec(timing: DualTiming, orderMode: OrderMode): number {
@@ -117,6 +107,8 @@ function buildEmptyReasons(
   feeExclusions: FeeExclusion[],
   maxVnd: number | null,
   isLiveNowOutsideHours: boolean,
+  t: Translate,
+  isStateModel: boolean,
 ): EmptyReason[] {
   const grouped = new Map<UnavailableReason, string[]>()
   for (const entry of unavailable) {
@@ -126,19 +118,21 @@ function buildEmptyReasons(
   }
 
   const labelByReason: Record<UnavailableReason, string> = {
-    outside_hours: isLiveNowOutsideHours
-      ? 'Hiện ngoài khung giờ phục vụ dự báo (07:00–18:00 giờ Việt Nam).'
-      : 'Bạn đang trong giờ bán nhưng thời gian đi bộ khiến bạn tới quán sau 18:00 (giờ đóng cửa).',
-    missing_snapshot: 'Không có dữ liệu ảnh chụp cho kịch bản hoặc mốc thời gian đã chọn.',
-    closed: 'Một số quán phù hợp đang tạm đóng cửa.',
-    sold_out: 'Món bạn tìm đang tạm hết tại quán phù hợp.',
-    no_route: 'Không tìm thấy đường đi bộ nối từ điểm xuất phát đến quán.',
+    outside_hours: isStateModel
+      ? t('Ngoài khung giờ dự báo 07:00–00:00.', 'Forecast hours are 07:00–00:00.')
+      : isLiveNowOutsideHours
+        ? t("Hiện ngoài khung giờ phục vụ dự báo (07:00–18:00 giờ Việt Nam).")
+        : t("Bạn đang trong giờ bán nhưng thời gian đi bộ khiến bạn tới quán sau 18:00 (giờ đóng cửa)."),
+    missing_snapshot: t("Không có dữ liệu ảnh chụp cho kịch bản hoặc mốc thời gian đã chọn."),
+    closed: t("Một số quán phù hợp đang tạm đóng cửa."),
+    sold_out: t("Món bạn tìm đang tạm hết tại quán phù hợp."),
+    no_route: t("Không tìm thấy đường đi bộ nối từ điểm xuất phát đến quán."),
     over_budget:
       maxVnd !== null
-        ? `Các món phù hợp đều vượt ngân sách ${formatVnd(maxVnd)}.`
-        : 'Các món phù hợp đều vượt ngân sách.',
-    too_far: 'Các quán phù hợp đều vượt giới hạn khoảng cách đi bộ.',
-    too_long: 'Thời gian chờ tại quầy vượt giới hạn bạn chọn.',
+        ? t(`Các món phù hợp đều vượt ngân sách ${formatVnd(maxVnd, t)}.`, `All matching dishes are above the ${formatVnd(maxVnd, t)} budget.`)
+        : t("Các món phù hợp đều vượt ngân sách."),
+    too_far: t("Các quán phù hợp đều vượt giới hạn khoảng cách đi bộ."),
+    too_long: t("Thời gian chờ tại quầy vượt giới hạn bạn chọn."),
   }
 
   const order: UnavailableReason[] = [
@@ -164,7 +158,7 @@ function buildEmptyReasons(
     const sample = feeExclusions[0]
     reasons.push({
       code: 'mandatory_fee',
-      message: `${sample.itemName} có giá niêm yết ${formatVnd(sample.priceVnd)} nhưng cộng phụ phí bắt buộc ${formatVnd(sample.requiredVnd)} thành ${formatVnd(sample.totalVnd)}, vượt ngân sách ${formatVnd(maxVnd)}.`,
+      message: t(`${sample.itemName} có giá niêm yết ${formatVnd(sample.priceVnd, t)} nhưng cộng phụ phí bắt buộc ${formatVnd(sample.requiredVnd, t)} thành ${formatVnd(sample.totalVnd, t)}, vượt ngân sách ${formatVnd(maxVnd, t)}.`, `${sample.itemName} costs ${formatVnd(sample.totalVnd, t)} with the ${formatVnd(sample.requiredVnd, t)} required fee, above the ${formatVnd(maxVnd, t)} budget.`),
       stores: Array.from(new Set(feeExclusions.map((f) => f.store))),
     })
   }
@@ -172,7 +166,7 @@ function buildEmptyReasons(
   if (reasons.length === 0) {
     reasons.push({
       code: 'no_match',
-      message: 'Không tìm thấy món hoặc quán phù hợp với từ khóa và bộ lọc hiện tại.',
+      message: t("Không tìm thấy món hoặc quán phù hợp với từ khóa và bộ lọc hiện tại."),
       stores: [],
     })
   }
@@ -184,6 +178,7 @@ export function rank(
   data: DiscoveryDataset,
   waitTable: WaitTable,
   filter: Filter,
+  t: Translate = vietnamese,
 ): RankResult {
   const normalizedQuery = normalizeVi(filter.query)
   const normalizedCategory =
@@ -243,7 +238,9 @@ export function rank(
       return (
         normalizeVi(item.name).includes(normalizedQuery) ||
         normalizeVi(item.category).includes(normalizedQuery) ||
-        storeNameNorm.includes(normalizedQuery)
+        normalizeVi(t(item.category)).includes(normalizedQuery) ||
+        storeNameNorm.includes(normalizedQuery) ||
+        normalizeVi(store.address ?? '').includes(normalizedQuery)
       )
     })
 
@@ -256,16 +253,26 @@ export function rank(
     const snapshot = filter.mode === 'demo' ? (snapshotByStore.get(store.store) ?? null) : null
     const liveLoadSec = filter.mode === 'live' ? getStoreLoadSec(waitTable, store.store, trendNow) : null
     const baseTrend: Trend10m = isDemoClosed
-      ? { direction: 'closed', deltaSec: 0, label: 'Quán tạm đóng' }
-      : predictTrend10m(waitTable, store.store, trendNow)
+      ? { direction: 'closed', deltaSec: 0, label: t("Quán tạm đóng") }
+      : predictTrend10m(waitTable, store.store, trendNow, t)
 
     const meanBaseServiceSec =
       storeItems.reduce((sum, item) => sum + item.service_s, 0) / storeItems.length
+    const learnedState = filter.mode === 'live' ? getLearnedStoreState(waitTable, store.store, trendNow) : null
+    const utilization = learnedState
+      ? Math.max(learnedState.busyStations / store.lanes, learnedState.orders * meanBaseServiceSec / (900 * store.lanes))
+      : 0
+    const forecastLoad = (queueSec: number | null): LoadLevel => {
+      const load = classifyLiveLoad(queueSec, liveLoadSec, waitTable.state ? 0 : meanBaseServiceSec)
+      if (load === 'closed' || load === 'high') return load
+      if (utilization >= 0.85) return 'high'
+      return utilization >= 0.6 ? 'medium' : load
+    }
     const fallbackLoadLevel: LoadLevel = isDemoClosed
       ? 'closed'
       : filter.mode === 'demo'
         ? classifyDemoLoad(snapshot)
-        : classifyLiveLoad(null, liveLoadSec, meanBaseServiceSec)
+        : forecastLoad(null)
 
     const pushUnavailable = (
       reason: UnavailableReason,
@@ -277,6 +284,7 @@ export function rank(
       unavailable.push({
         store: store.store,
         name: store.name,
+        address: store.address,
         node: store.node,
         reason,
         label,
@@ -288,17 +296,21 @@ export function rank(
     }
 
     if (isDemoClosed) {
-      pushUnavailable('closed', 'Tạm đóng cửa', 'Quán hiện không mở bán trong kịch bản này.', 'closed')
+      pushUnavailable('closed', t("Tạm đóng cửa"), t("Quán hiện không mở bán trong kịch bản này."), 'closed')
       continue
     }
 
     if (isLiveNowOutsideHours) {
       pushUnavailable(
         'outside_hours',
-        'Ngoài giờ bán (07:00–18:00)',
-        'Dự báo trực tiếp chỉ khả dụng trong khung 07:00–18:00 giờ Việt Nam.',
+        waitTable.state ? t('Ngoài giờ dự báo', 'Outside forecast hours') : t("Ngoài giờ bán (07:00–18:00)"),
+        waitTable.state ? undefined : t("Dự báo trực tiếp chỉ khả dụng trong khung 07:00–18:00 giờ Việt Nam."),
         'closed',
-        { direction: 'closed', deltaSec: 0, label: 'Sắp đóng cửa / Ngoài giờ bán' },
+        {
+          direction: 'closed',
+          deltaSec: 0,
+          label: waitTable.state ? t('Ngoài khung giờ dự báo', 'Outside forecast hours') : t("Sắp đóng cửa / Ngoài giờ bán"),
+        },
       )
       continue
     }
@@ -306,23 +318,23 @@ export function rank(
     if (filter.mode === 'demo' && !snapshot) {
       pushUnavailable(
         'missing_snapshot',
-        'Thiếu dữ liệu kịch bản',
-        `Không có ảnh chụp dữ liệu cho kịch bản "${filter.run}" tại mốc ${filter.asOfSec} giây.`,
+        t("Thiếu dữ liệu kịch bản"),
+        t(`Không có ảnh chụp dữ liệu cho kịch bản "${filter.run}" tại mốc ${filter.asOfSec} giây.`, `No snapshot for "${filter.run}" at ${filter.asOfSec} seconds.`),
         'closed',
       )
       continue
     }
 
     if (walk === null) {
-      pushUnavailable('no_route', 'Không tìm thấy đường đi bộ')
+      pushUnavailable('no_route', t("Không tìm thấy đường đi bộ"))
       continue
     }
 
     if (filter.maxDistanceM !== null && walk.meters > filter.maxDistanceM) {
       pushUnavailable(
         'too_far',
-        'Quá xa',
-        `Cách ${walk.meters} m (giới hạn ${filter.maxDistanceM} m).`,
+        t("Quá xa"),
+        t(`Cách ${walk.meters} m (giới hạn ${filter.maxDistanceM} m).`, `${walk.meters} m away (limit: ${filter.maxDistanceM} m).`),
       )
       continue
     }
@@ -333,7 +345,7 @@ export function rank(
         : matchingItems
 
     if (inStockItems.length === 0) {
-      pushUnavailable('sold_out', 'Hết món', 'Tất cả món phù hợp tại quán đang tạm hết.')
+      pushUnavailable('sold_out', t("Hết món"), t("Tất cả món phù hợp tại quán đang tạm hết."))
       continue
     }
 
@@ -361,11 +373,11 @@ export function rank(
       feeExclusions.push(...storeFeeExclusions)
       const detail =
         storeFeeExclusion && filter.maxVnd !== null
-          ? `Giá niêm yết ${formatVnd(storeFeeExclusion.priceVnd)} + phụ phí bắt buộc ${formatVnd(storeFeeExclusion.requiredVnd)} = ${formatVnd(storeFeeExclusion.totalVnd)} (vượt ${formatVnd(filter.maxVnd)}).`
+          ? t(`Giá niêm yết ${formatVnd(storeFeeExclusion.priceVnd, t)} + phụ phí bắt buộc ${formatVnd(storeFeeExclusion.requiredVnd, t)} = ${formatVnd(storeFeeExclusion.totalVnd, t)} (vượt ${formatVnd(filter.maxVnd, t)}).`, `${formatVnd(storeFeeExclusion.priceVnd, t)} + ${formatVnd(storeFeeExclusion.requiredVnd, t)} required fee = ${formatVnd(storeFeeExclusion.totalVnd, t)} (above ${formatVnd(filter.maxVnd, t)}).`)
           : filter.maxVnd !== null
-            ? `Vượt ngân sách ${formatVnd(filter.maxVnd)}.`
+            ? t(`Vượt ngân sách ${formatVnd(filter.maxVnd, t)}.`, `Above the ${formatVnd(filter.maxVnd, t)} budget.`)
             : undefined
-      pushUnavailable('over_budget', 'Vượt ngân sách', detail)
+      pushUnavailable('over_budget', t("Vượt ngân sách"), detail)
       continue
     }
 
@@ -380,7 +392,7 @@ export function rank(
               asOfUtcSec,
               data.meta.final_handoff_s,
             )
-          : predictLiveTiming(waitTable, filter.now, walk.walkSec, item.item, item.service_s)
+          : predictLiveTiming(waitTable, filter.now, walk.walkSec, item.item, item.service_s, store.store)
 
       if (timing) {
         timedCandidates.push({
@@ -395,16 +407,20 @@ export function rank(
       if (filter.mode === 'live' && liveNowVn.minuteOfDay + walk.walkSec / 60 >= closeMin) {
         pushUnavailable(
           'outside_hours',
-          'Sắp đóng cửa (không kịp tới nơi)',
-          'Thời gian đi bộ khiến bạn tới quán sau 18:00, ngoài giờ bán (07:00–18:00).',
+          waitTable.state ? t('Đến sau giờ dự báo', 'Arrival outside forecast hours') : t("Sắp đóng cửa (không kịp tới nơi)"),
+          waitTable.state ? undefined : t("Thời gian đi bộ khiến bạn tới quán sau 18:00, ngoài giờ bán (07:00–18:00)."),
           'closed',
-          { direction: 'closed', deltaSec: 0, label: 'Sắp đóng cửa / Ngoài giờ bán' },
+          {
+          direction: 'closed',
+          deltaSec: 0,
+          label: waitTable.state ? t('Ngoài khung giờ dự báo', 'Outside forecast hours') : t("Sắp đóng cửa / Ngoài giờ bán"),
+        },
         )
       } else {
         pushUnavailable(
           'missing_snapshot',
-          'Thiếu dữ liệu dự báo',
-          'Không tìm thấy bảng dự báo trực tiếp cho món phù hợp của quán này.',
+          t("Thiếu dữ liệu dự báo"),
+          t("Không tìm thấy bảng dự báo trực tiếp cho món phù hợp của quán này."),
           'closed',
         )
       }
@@ -421,8 +437,8 @@ export function rank(
     if (waitFiltered.length === 0) {
       pushUnavailable(
         'too_long',
-        'Chờ quá lâu',
-        `Thời gian chờ vượt mức tối đa ${formatDuration(filter.maxWaitSec ?? 0)}.`,
+        t("Chờ quá lâu"),
+        t(`Thời gian chờ vượt mức tối đa ${formatDuration(filter.maxWaitSec ?? 0, t)}.`, `The wait exceeds your ${formatDuration(filter.maxWaitSec ?? 0, t)} limit.`),
       )
       continue
     }
@@ -431,7 +447,7 @@ export function rank(
     const loadLevel: LoadLevel =
       filter.mode === 'demo'
         ? classifyDemoLoad(snapshot)
-        : classifyLiveLoad(best.timing.walkIn.waitAtStoreSec, liveLoadSec, meanBaseServiceSec)
+        : forecastLoad(best.timing.walkIn.waitAtStoreSec)
 
     hits.push({
       store,
@@ -488,21 +504,21 @@ export function rank(
       if (slowerCloser) {
         const timeSaved = modeTotalSec(slowerCloser.timing, filter.orderMode) - hitTime
         const extraMeters = hit.walk.meters - slowerCloser.walk.meters
-        hit.comparisonReason = `Nhanh hơn ${slowerCloser.store.name} ${formatDuration(timeSaved)} dù xa hơn ${extraMeters} m`
+        hit.comparisonReason = t(`Nhanh hơn ${slowerCloser.store.name} ${formatDuration(timeSaved, t)} dù xa hơn ${extraMeters} m`, `${formatDuration(timeSaved, t)} faster than ${slowerCloser.store.name}, despite being ${extraMeters} m farther`)
         continue
       }
     }
 
     if (filter.orderMode === 'pre_order' && hit.timing.savedTotalSec > 0) {
-      hit.comparisonReason = `Đặt trước nhận sớm hơn ${formatDuration(hit.timing.savedTotalSec)}`
+      hit.comparisonReason = t(`Đặt trước nhận sớm hơn ${formatDuration(hit.timing.savedTotalSec, t)}`, `Pre-ordering is ${formatDuration(hit.timing.savedTotalSec, t)} faster`)
     } else if (filter.orderMode === 'pre_order' && hit.timing.savedWaitSec > 0) {
-      hit.comparisonReason = `Đặt trước đúng giờ giúp giảm ${formatDuration(hit.timing.savedWaitSec)} chờ tại quầy`
+      hit.comparisonReason = t(`Đặt trước đúng giờ giúp giảm ${formatDuration(hit.timing.savedWaitSec, t)} chờ tại quầy`, `Pre-ordering and leaving on time saves ${formatDuration(hit.timing.savedWaitSec, t)} at the counter`)
     }
   }
 
   const emptyReasons =
     hits.length === 0
-      ? buildEmptyReasons(unavailable, feeExclusions, filter.maxVnd, isLiveNowOutsideHours)
+      ? buildEmptyReasons(unavailable, feeExclusions, filter.maxVnd, isLiveNowOutsideHours, t, Boolean(waitTable.state))
       : []
 
   return { hits, unavailable, emptyReasons }

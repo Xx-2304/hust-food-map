@@ -1,3 +1,5 @@
+import { vietnamese, type Translate } from '../translations'
+import { formatDuration } from './formatValues'
 import type { DualTiming, StoreSnapshot, Trend10m, WaitTable } from './types'
 
 export const FINAL_HANDOFF_S = 10
@@ -49,12 +51,38 @@ function interpolateTable(
   return row[lo] * (1 - frac) + row[hi] * frac
 }
 
-function formatDeltaDuration(absSec: number): string {
-  const mins = Math.floor(absSec / 60)
-  const secs = absSec % 60
-  if (mins === 0) return `${secs} giây`
-  if (secs === 0) return `${mins} phút`
-  return `${mins} phút ${secs} giây`
+function queueAt(waitTable: WaitTable, store: string, time: Date): number | null {
+  const state = waitTable.state
+  if (!state) return null
+  const { weekday, minuteOfDay } = toVietnamTime(time)
+  const base = interpolateTable(state.queue_s, store, weekday, minuteOfDay, waitTable)
+  if (base === null) return null
+
+  // Interpolate deterministic five-minute residuals to avoid jumps on reload.
+  let seed = 0
+  for (const char of store) seed = (Math.imul(seed, 31) + char.charCodeAt(0)) | 0
+  const position = time.getTime() / (waitTable.slot_minutes * 60000)
+  const bucket = Math.floor(position)
+  const sample = (tick: number) => {
+    const wave = Math.sin(tick * 12.9898 + seed * 0.00001) * 43758.5453
+    return 2 * (wave - Math.floor(wave)) - 1
+  }
+  const progress = position - bucket
+  const residual = sample(bucket) * (1 - progress) + sample(bucket + 1) * progress
+  const amplitude = Math.min(state.noise_s[store] ?? 0, base * 0.25)
+  return Math.max(0, base + amplitude * residual)
+}
+
+export function getLearnedStoreState(waitTable: WaitTable, store: string, now: Date) {
+  const state = waitTable.state
+  const { openMin, closeMin } = getOperatingBoundsMin(waitTable)
+  const { weekday, minuteOfDay } = toVietnamTime(now)
+  if (!state || minuteOfDay < openMin || minuteOfDay >= closeMin) return null
+
+  const orders = interpolateTable(state.orders_15m, store, weekday, minuteOfDay, waitTable)
+  const busyStations = interpolateTable(state.busy_stations, store, weekday, minuteOfDay, waitTable)
+  if (orders === null || busyStations === null) return null
+  return { orders, busyStations }
 }
 
 export function getStoreLoadSec(waitTable: WaitTable, store: string, now: Date): number | null {
@@ -63,7 +91,9 @@ export function getStoreLoadSec(waitTable: WaitTable, store: string, now: Date):
   if (minuteOfDay < openMin || minuteOfDay >= closeMin) {
     return null
   }
-  const value = interpolateTable(waitTable.store_load_s, store, weekday, minuteOfDay, waitTable)
+  const value = waitTable.state
+    ? queueAt(waitTable, store, now)
+    : interpolateTable(waitTable.store_load_s, store, weekday, minuteOfDay, waitTable)
   return value === null ? null : Math.max(0, Math.round(value))
 }
 
@@ -73,6 +103,7 @@ export function predictLiveTiming(
   walkSec: number,
   item: string,
   baseServiceSec: number,
+  store?: string,
 ): DualTiming | null {
   const { openMin, closeMin } = getOperatingBoundsMin(waitTable)
   const { weekday, minuteOfDay } = toVietnamTime(now)
@@ -83,14 +114,16 @@ export function predictLiveTiming(
     return null
   }
 
-  const rawReady = interpolateTable(waitTable.ready_s, item, weekday, minuteOfDay, waitTable)
-  const rawCompleted = interpolateTable(
-    waitTable.completed_s,
-    item,
-    weekday,
-    arriveMinute,
-    waitTable,
-  )
+  const state = waitTable.state
+  const nowQueue = state && store ? queueAt(waitTable, store, now) : null
+  const arrival = new Date(now.getTime() + safeWalkSec * 1000)
+  const arrivalQueue = state && store ? queueAt(waitTable, store, arrival) : null
+  const rawReady = state
+    ? nowQueue === null ? null : nowQueue + Math.max(1, baseServiceSec - waitTable.final_handoff_s)
+    : interpolateTable(waitTable.ready_s, item, weekday, minuteOfDay, waitTable)
+  const rawCompleted = state
+    ? arrivalQueue === null ? null : arrivalQueue + baseServiceSec
+    : interpolateTable(waitTable.completed_s, item, weekday, arriveMinute, waitTable)
   if (rawReady === null || rawCompleted === null) {
     return null
   }
@@ -174,7 +207,7 @@ export function predictDemoTiming(
   }
 }
 
-export function predictTrend10m(waitTable: WaitTable, store: string, now: Date): Trend10m {
+export function predictTrend10m(waitTable: WaitTable, store: string, now: Date, t: Translate = vietnamese): Trend10m {
   const { openMin, closeMin } = getOperatingBoundsMin(waitTable)
   const { weekday, minuteOfDay } = toVietnamTime(now)
   const nextMinute = minuteOfDay + TREND_HORIZON_MIN
@@ -183,18 +216,26 @@ export function predictTrend10m(waitTable: WaitTable, store: string, now: Date):
     return {
       direction: 'closed',
       deltaSec: 0,
-      label: 'Sắp đóng cửa / Ngoài giờ bán',
+      label: waitTable.state
+        ? t('Ngoài khung giờ dự báo', 'Outside forecast hours')
+        : t("Sắp đóng cửa / Ngoài giờ bán"),
     }
   }
 
-  const loadNow = interpolateTable(waitTable.store_load_s, store, weekday, minuteOfDay, waitTable)
-  const loadNext = interpolateTable(waitTable.store_load_s, store, weekday, nextMinute, waitTable)
+  const loadNow = waitTable.state
+    ? queueAt(waitTable, store, now)
+    : interpolateTable(waitTable.store_load_s, store, weekday, minuteOfDay, waitTable)
+  const loadNext = waitTable.state
+    ? queueAt(waitTable, store, new Date(now.getTime() + TREND_HORIZON_MIN * 60000))
+    : interpolateTable(waitTable.store_load_s, store, weekday, nextMinute, waitTable)
 
   if (loadNow === null || loadNext === null) {
     return {
       direction: 'closed',
       deltaSec: 0,
-      label: 'Sắp đóng cửa / Ngoài giờ bán',
+      label: waitTable.state
+        ? t('Ngoài khung giờ dự báo', 'Outside forecast hours')
+        : t("Sắp đóng cửa / Ngoài giờ bán"),
     }
   }
 
@@ -203,19 +244,19 @@ export function predictTrend10m(waitTable: WaitTable, store: string, now: Date):
     return {
       direction: 'rising',
       deltaSec,
-      label: `10 phút tới: Đông hơn (+${formatDeltaDuration(deltaSec)})`,
+      label: t(`10 phút tới: Đông hơn (+${formatDuration(deltaSec, t)})`, `Next 10 minutes: busier (+${formatDuration(deltaSec, t)})`),
     }
   }
   if (deltaSec <= -TREND_THRESHOLD_S) {
     return {
       direction: 'easing',
       deltaSec,
-      label: `10 phút tới: Vắng hơn (−${formatDeltaDuration(Math.abs(deltaSec))})`,
+      label: t(`10 phút tới: Vắng hơn (−${formatDuration(Math.abs(deltaSec), t)})`, `Next 10 minutes: quieter (−${formatDuration(Math.abs(deltaSec), t)})`),
     }
   }
   return {
     direction: 'steady',
     deltaSec,
-    label: '10 phút tới: Ổn định',
+    label: t("10 phút tới: Ổn định"),
   }
 }
