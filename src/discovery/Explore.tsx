@@ -27,6 +27,7 @@ import {
 } from './format'
 import { rank } from './rank'
 import { PreorderDialog } from './PreorderDialog'
+import { OrderHistory } from './OrderHistory'
 import { StoreActivitySummary } from './StoreActivitySummary'
 import { StoreDetails } from './StoreDetails'
 import type {
@@ -75,7 +76,7 @@ export function Explore() {
   const [data, setData] = useState<DiscoveryDataset | null>(null)
   const [waitTable, setWaitTable] = useState<WaitTable | null>(null)
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState(false)
 
   const [filter, setFilter] = useState<Filter>(createInitialFilter)
   const [preorders, setPreorders] = useState<ScheduledPreorder[]>([])
@@ -117,11 +118,11 @@ export function Explore() {
     let active = true
     Promise.all([
       fetch('/data/discovery.json').then((res) => {
-        if (!res.ok) throw new Error('Không tải được danh mục quán')
+        if (!res.ok) throw new Error(`Food directory request failed (${res.status})`)
         return res.json() as Promise<DiscoveryDataset>
       }),
       fetch('/data/wait.json').then((res) => {
-        if (!res.ok) throw new Error('Không tải được bảng dự báo')
+        if (!res.ok) throw new Error(`Wait estimates request failed (${res.status})`)
         return res.json() as Promise<WaitTable>
       }),
     ])
@@ -131,10 +132,9 @@ export function Explore() {
         setWaitTable(waitData)
         setLoading(false)
       })
-      .catch((err: unknown) => {
+      .catch(() => {
         if (!active) return
-        const reason = err instanceof Error ? err.message : ''
-        setError(reason.startsWith('Không tải được') ? reason : 'Lỗi tải dữ liệu không xác định')
+        setError(true)
         setLoading(false)
       })
 
@@ -393,14 +393,17 @@ export function Explore() {
             <img className="app-mark" src={hustLogo} width={183} height={275} alt="HUST" />
             <h1>Bách khoa Food Map</h1>
           </div>
-          <Settings />
+          <div className="app-header-actions">
+            <OrderHistory />
+            <Settings />
+          </div>
         </div>
       </header>
 
       <main className="app-width app-main">
         {loading && (
           <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-600 shadow-xs">
-            {t("Đang tải dữ liệu quán ăn và mô hình dự báo…")}
+            {t('Đang tải danh sách quán…', 'Loading food places…')}
           </div>
         )}
 
@@ -409,8 +412,7 @@ export function Explore() {
             role="alert"
             className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-900"
           >
-            <p className="font-semibold">{t("Không thể tải dữ liệu")}</p>
-            <p className="mt-1 text-xs">{t(error)}</p>
+            <p>{t('Chưa tải được danh sách quán. Vui lòng tải lại trang.', 'Food places could not be loaded. Please reload the page.')}</p>
           </div>
         )}
 
@@ -504,16 +506,15 @@ export function Explore() {
                     </div>
 
                     <div className="budget-field">
-                      <label htmlFor="budget-input" className="field-label">{t("Ngân sách (đ)")}</label>
+                      <label htmlFor="budget-input" className="field-label">{t('Ngân sách (nghìn đồng)', 'Budget (thousand VND)')}</label>
                       <input
                         id="budget-input"
                         type="number"
                         inputMode="numeric"
                         min={0}
-                        step={1000}
-                        aria-label={t("Ngân sách tối đa (VND)")}
+                        step={1}
                         placeholder={t("Không giới hạn")}
-                        value={filter.maxVnd ?? ''}
+                        value={filter.maxVnd === null ? '' : filter.maxVnd / 1000}
                         onChange={(e) => {
                           const raw = e.target.value.trim()
                           if (raw === '') {
@@ -524,7 +525,7 @@ export function Explore() {
                           if (Number.isFinite(parsed)) {
                             setFilter((prev) => ({
                               ...prev,
-                              maxVnd: Math.max(0, Math.round(parsed)),
+                              maxVnd: Math.max(0, Math.round(parsed * 1000)),
                             }))
                           }
                         }}
@@ -591,7 +592,7 @@ export function Explore() {
                         >
                           {(
                             [
-                              { value: 'walk_in', label: t("Đến quán mới gọi") },
+                              { value: 'walk_in', label: t("Gọi tại quán") },
                               { value: 'pre_order', label: t("Đặt trước") },
                             ] as { value: OrderMode; label: string }[]
                           ).map((opt) => {
@@ -931,7 +932,7 @@ export function Explore() {
                                 data-priority={filter.orderMode === 'walk_in'}
                               >
                                 <p className="forecast-label">
-                                  {t("Đến quán mới gọi")}
+                                  {t("Gọi tại quán")}
                                 </p>
                                 <p className="forecast-time">
                                   {formatVnClock(walkIn.readyAtUtcSec)}
@@ -969,7 +970,7 @@ export function Explore() {
                                   <span
                                     className="deadline-verdict"
                                   >
-                                    {t("Đến quán", "Order on arrival")}: {dl.walkIn.label}
+                                    {t("Gọi tại quán")}: {dl.walkIn.label}
                                   </span>
                                 </div>
                               )

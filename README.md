@@ -17,7 +17,7 @@ npm start
 
 ## Đặt trước mô phỏng
 
-Chọn món và số phần, mở QR demo rồi bấm **Xác nhận thanh toán mô phỏng**. QR dẫn tới video YouTube. Đơn chỉ được lưu khi máy chủ xác nhận, sau đó số đơn và thời gian chờ được cập nhật trên các thiết bị đang kết nối cùng máy chủ qua Server-Sent Events.
+Chọn món và số phần, bấm **Thanh toán bằng QR**, rồi bấm **Xác nhận đơn**. Mã QR dẫn tới video YouTube. Phiếu đặt món được tạo khi máy chủ ghi nhận đơn và có thể xem lại trong **Đơn đã đặt** trên cùng trình duyệt. Số đơn và thời gian chờ được cập nhật trên các thiết bị đang kết nối cùng máy chủ qua Server-Sent Events.
 
 `npm run dev` và `npm start` đều phục vụ API đặt trước. Sau khi build và chạy `npm start`, các thiết bị trong cùng mạng có thể truy cập địa chỉ IP của máy chạy ứng dụng trên cổng 4173. Dùng `HUST_PORT` nếu cần đổi cổng. Dữ liệu đơn đã xác nhận được lưu ở `data/preorders.sqlite3`, có thể đổi đường dẫn bằng `HUST_PREORDER_DB`. Khi triển khai, cần chạy máy chủ Node và giữ tệp SQLite trên vùng lưu trữ bền vững.
 

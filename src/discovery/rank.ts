@@ -124,7 +124,7 @@ function buildEmptyReasons(
       : isLiveNowOutsideHours
         ? t("Hiện ngoài khung giờ phục vụ dự báo (07:00–18:00 giờ Việt Nam).")
         : t("Bạn đang trong giờ bán nhưng thời gian đi bộ khiến bạn tới quán sau 18:00 (giờ đóng cửa)."),
-    missing_snapshot: t("Không có dữ liệu ảnh chụp cho kịch bản hoặc mốc thời gian đã chọn."),
+    missing_snapshot: t('Chưa có ước tính thời gian chờ cho các quán phù hợp.', 'Wait estimates are unavailable for matching places.'),
     closed: t("Một số quán phù hợp đang tạm đóng cửa."),
     sold_out: t("Món bạn tìm đang tạm hết tại quán phù hợp."),
     no_route: t("Không tìm thấy đường đi bộ nối từ điểm xuất phát đến quán."),
@@ -310,7 +310,7 @@ export function rank(
     }
 
     if (isDemoClosed) {
-      pushUnavailable('closed', t("Tạm đóng cửa"), t("Quán hiện không mở bán trong kịch bản này."), 'closed')
+      pushUnavailable('closed', t("Tạm đóng cửa"), undefined, 'closed')
       continue
     }
 
@@ -332,8 +332,8 @@ export function rank(
     if (filter.mode === 'demo' && !snapshot) {
       pushUnavailable(
         'missing_snapshot',
-        t("Thiếu dữ liệu kịch bản"),
-        t(`Không có ảnh chụp dữ liệu cho kịch bản "${filter.run}" tại mốc ${filter.asOfSec} giây.`, `No snapshot for "${filter.run}" at ${filter.asOfSec} seconds.`),
+        t('Chưa có thời gian chờ'),
+        undefined,
         'closed',
       )
       continue
@@ -433,8 +433,8 @@ export function rank(
       } else {
         pushUnavailable(
           'missing_snapshot',
-          t("Thiếu dữ liệu dự báo"),
-          t("Không tìm thấy bảng dự báo trực tiếp cho món phù hợp của quán này."),
+          t('Chưa có thời gian chờ'),
+          undefined,
           'closed',
         )
       }

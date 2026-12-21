@@ -213,7 +213,7 @@ export function StoreDetails({
             >
               <div className="flex items-center justify-between gap-2">
                 <p className="forecast-label">
-                  {t("Đến quán mới gọi")}
+                  {t("Gọi tại quán")}
                 </p>
                 {orderMode === 'walk_in' && (
                   <span className="store-status">
@@ -292,7 +292,7 @@ export function StoreDetails({
                 <div
                   className="forecast-option text-xs"
                 >
-                  <p className="text-[11px] font-semibold">{t("Đến quán mới gọi")}</p>
+                  <p className="text-[11px] font-semibold">{t("Gọi tại quán")}</p>
                   <p className="mt-0.5 font-bold">{deadline.walkIn.label}</p>
                   {deadline.walkIn.roundTripSec !== null && (
                     <p className="mt-0.5 text-[11px] opacity-90 tabular-nums">
@@ -304,7 +304,7 @@ export function StoreDetails({
 
               {deadline.preOrderSavesDeadline && (
                 <p className="store-reason">
-                  {t("Đặt trước giúp bạn kịp giờ về lớp trong khi đến quán mới gọi sẽ trễ.")}
+                  {t("Nên đặt trước để kịp giờ học.")}
                 </p>
               )}
             </div>
@@ -338,7 +338,7 @@ export function StoreDetails({
 
       <section className="surface-panel">
         <div className="flex items-baseline justify-between gap-2">
-          <h3 className="menu-heading">{t('Thực đơn mô phỏng', 'Simulated menu')}</h3>
+          <h3 className="menu-heading">{t('Thực đơn', 'Menu')}</h3>
           <span className="text-xs text-slate-500">{t(`${menu.length} món`, `${menu.length} dishes`)}</span>
         </div>
 

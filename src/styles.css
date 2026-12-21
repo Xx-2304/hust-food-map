@@ -61,6 +61,12 @@
   font-weight: 750;
 }
 
+.app-header-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 0.4rem;
+}
+
 .app-mark {
   flex-shrink: 0;
   width: auto;
@@ -725,6 +731,25 @@ html:has(.map-dialog[open]) { overflow: hidden; }
 }
 
 .preorder-form { display: grid; gap: 0.7rem; }
+.preorder-note { resize: vertical; }
+
+.order-receipt-heading { font-weight: 700; }
+
+.order-receipt {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.45rem 0.75rem;
+  margin-block: 0.75rem;
+  font-size: 0.85rem;
+}
+
+.order-receipt dt { font-weight: 600; }
+.order-receipt dd { overflow-wrap: anywhere; }
+.order-receipt-code { font-family: monospace; }
+.order-receipt-note { white-space: pre-wrap; }
+
+.order-history > li { border-block-start: 1px solid var(--line); }
+.order-history summary { padding-block: 0.65rem; font-weight: 600; }
 
 .preorder-total {
   display: flex;
@@ -737,7 +762,6 @@ html:has(.map-dialog[open]) { overflow: hidden; }
 
 .preorder-total strong { flex-shrink: 0; }
 .preorder-qr { display: block; width: min(100%, 11.5rem); height: auto; margin: 0 auto; }
-.preorder-qr-link { display: block; margin-top: 0.45rem; text-align: center; text-decoration: underline; }
 
 .preorder-actions {
   display: grid;

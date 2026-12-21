@@ -4,6 +4,7 @@ import { createServer } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 import { createPreorderApi } from './preorders.mjs'
 
@@ -51,26 +52,45 @@ test('persists confirmed orders, deduplicates a retry and broadcasts to both ses
   const directory = await mkdtemp(join(tmpdir(), 'hust-preorders-test-'))
   const dbPath = join(directory, 'orders.sqlite3')
   const clock = () => Date.parse('2026-12-21T12:15:00Z')
+  const legacy = new DatabaseSync(dbPath)
+  legacy.exec(`
+    CREATE TABLE preorder (
+      id TEXT PRIMARY KEY, store TEXT NOT NULL, item TEXT NOT NULL, quantity INTEGER NOT NULL,
+      startsAtMs INTEGER NOT NULL, readyAtMs INTEGER NOT NULL, prepSec INTEGER NOT NULL
+    );
+  `)
+  legacy.close()
   const app = await startApi(dbPath, clock)
   const first = await subscriber(app.url)
   const second = await subscriber(app.url)
-  const order = { id: '0'.repeat(32), store: 'osm-way-708550660', item: 'osm-way-708550660-1', quantity: 2 }
-  const post = (body) => fetch(app.url, {
+  const order = { id: '0'.repeat(32), store: 'osm-way-708550660', item: 'osm-way-708550660-1', quantity: 2, note: 'Ít cay' }
+  const post = (body, url = app.url) => fetch(url, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   })
+  let receipt
   try {
     assert.deepEqual(await first.next(), [])
     assert.deepEqual(await second.next(), [])
     assert.equal((await post({ ...order, quantity: 0 })).status, 400)
+    assert.equal((await post({ ...order, note: 'a'.repeat(201) })).status, 400)
     const response = await post(order)
     assert.equal(response.status, 201)
-    const { readyAtMs } = await response.json()
+    receipt = await response.json()
+    const { readyAtMs } = receipt
+    assert.equal(receipt.id, order.id)
+    assert.equal(receipt.storeName, 'Kombo')
+    assert.equal(receipt.note, order.note)
+    assert.equal(receipt.orderedAtMs, clock())
+    assert.ok(receipt.totalVnd > 0)
     const firstUpdate = await first.next()
     assert.deepEqual(await second.next(), firstUpdate)
     assert.equal(firstUpdate.length, 1)
     assert.equal(firstUpdate[0].readyAtMs, readyAtMs)
-    assert.equal((await post(order)).status, 200)
+    const retry = await post(order)
+    assert.equal(retry.status, 200)
+    assert.deepEqual(await retry.json(), receipt)
     assert.equal((await post({ ...order, quantity: 3 })).status, 409)
+    assert.equal((await post({ ...order, note: 'Không hành' })).status, 409)
     const anotherOrder = await post({ ...order, id: '1'.repeat(32) })
     assert.equal(anotherOrder.status, 201)
     const secondUpdate = await second.next()
@@ -85,6 +105,7 @@ test('persists confirmed orders, deduplicates a retry and broadcasts to both ses
   const afterRestart = await subscriber(restarted.url)
   try {
     assert.equal((await afterRestart.next()).length, 2)
+    assert.deepEqual(await (await post(order, restarted.url)).json(), receipt)
   } finally {
     afterRestart.close()
     await restarted.close()

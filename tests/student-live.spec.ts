@@ -33,7 +33,7 @@ for (const width of [360, 1280]) {
       expect(fields.every((field) => field && field.y === fields[0]?.y && field.height === fields[0]?.height)).toBe(true)
       await remaining.fill('35')
       await expect(verdict).toContainText('Đặt trước: Kịp')
-      await expect(verdict).toContainText('Đến quán: Kịp')
+      await expect(verdict).toContainText('Gọi tại quán: Kịp')
       await page.getByLabel('Số phút còn lại').fill('')
       await expect(page.getByTestId('deadline-available-hint')).toBeVisible()
       await expect(verdict).toHaveCount(0)

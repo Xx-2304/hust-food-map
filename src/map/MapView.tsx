@@ -393,7 +393,7 @@ export function MapView({
                 </div>
                 <div className="forecast-option">
                   <span className="block forecast-label">
-                    {t("Đến quán mới gọi")}
+                    {t("Gọi tại quán")}
                   </span>
                   <span className="block font-bold tabular-nums">
                     {t("Nhận", "Ready at")} {formatVnClock(selectedHit.timing.walkIn.readyAtUtcSec)}
@@ -406,7 +406,7 @@ export function MapView({
               <div className="deadline-verdicts">
                 <span>{t('Kịp giờ học')} {nextClassLabel ?? ''}:</span>
                 <span className="deadline-verdict">{t('Đặt trước')}: {selectedDeadline.preOrder.label}</span>
-                <span className="deadline-verdict">{t('Đến quán', 'Order on arrival')}: {selectedDeadline.walkIn.label}</span>
+                <span className="deadline-verdict">{t('Gọi tại quán')}: {selectedDeadline.walkIn.label}</span>
               </div>
             )}
 

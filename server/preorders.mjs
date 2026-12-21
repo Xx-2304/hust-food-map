@@ -37,21 +37,34 @@ export function createPreorderApi({ dbPath = defaultDb, clock = Date.now } = {})
 
   function database() {
     if (!db) {
-      db = new DatabaseSync(dbPath)
-      db.exec(`
-        PRAGMA busy_timeout = 5000;
-        PRAGMA journal_mode = WAL;
-        CREATE TABLE IF NOT EXISTS preorder (
-          id TEXT PRIMARY KEY,
-          store TEXT NOT NULL,
-          item TEXT NOT NULL,
-          quantity INTEGER NOT NULL,
-          startsAtMs INTEGER NOT NULL,
-          readyAtMs INTEGER NOT NULL,
-          prepSec INTEGER NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS preorder_active ON preorder (readyAtMs);
-      `)
+      const connection = new DatabaseSync(dbPath)
+      try {
+        connection.exec(`
+          PRAGMA busy_timeout = 5000;
+          PRAGMA journal_mode = WAL;
+          BEGIN IMMEDIATE;
+          CREATE TABLE IF NOT EXISTS preorder (
+            id TEXT PRIMARY KEY,
+            store TEXT NOT NULL,
+            item TEXT NOT NULL,
+            quantity INTEGER NOT NULL,
+            startsAtMs INTEGER NOT NULL,
+            readyAtMs INTEGER NOT NULL,
+            prepSec INTEGER NOT NULL,
+            receipt TEXT
+          );
+          CREATE INDEX IF NOT EXISTS preorder_active ON preorder (readyAtMs);
+        `)
+        const columns = connection.prepare('PRAGMA table_info(preorder)').all()
+        if (!columns.some((column) => column.name === 'receipt')) {
+          connection.exec('ALTER TABLE preorder ADD COLUMN receipt TEXT')
+        }
+        connection.exec('COMMIT')
+        db = connection
+      } catch (error) {
+        connection.close()
+        throw error
+      }
     }
     return db
   }
@@ -103,25 +116,31 @@ export function createPreorderApi({ dbPath = defaultDb, clock = Date.now } = {})
   function record(body) {
     if (!body || typeof body.id !== 'string' || !/^[a-f0-9]{32}$/.test(body.id) ||
       typeof body.store !== 'string' || typeof body.item !== 'string' ||
-      !Number.isInteger(body.quantity) || body.quantity < 1 || body.quantity > 5) {
+      !Number.isInteger(body.quantity) || body.quantity < 1 || body.quantity > 5 ||
+      (body.note !== undefined && (typeof body.note !== 'string' || body.note.length > 200))) {
       return [400, { error: 'invalid_order' }]
     }
-    catalog ??= JSON.parse(readFileSync(catalogFile, 'utf8'))
-    wait ??= JSON.parse(readFileSync(waitFile, 'utf8'))
-    const store = catalog.stores.find((entry) => entry.store === body.store)
-    const item = catalog.menu.find((entry) => entry.store === body.store && entry.item === body.item)
-    if (!store || !item) return [400, { error: 'invalid_order' }]
-
+    const note = body.note?.trim() ?? ''
     const connection = database()
     connection.exec('BEGIN IMMEDIATE')
     try {
       const existing = connection.prepare('SELECT * FROM preorder WHERE id = ?').get(body.id)
       if (existing) {
+        const receipt = existing.receipt ? JSON.parse(existing.receipt) : { readyAtMs: existing.readyAtMs, note: '' }
         connection.exec('COMMIT')
-        if (existing.store !== body.store || existing.item !== body.item || existing.quantity !== body.quantity) {
+        if (existing.store !== body.store || existing.item !== body.item || existing.quantity !== body.quantity || receipt.note !== note) {
           return [409, { error: 'order_conflict' }]
         }
-        return [200, { readyAtMs: existing.readyAtMs }]
+        return [200, receipt]
+      }
+
+      catalog ??= JSON.parse(readFileSync(catalogFile, 'utf8'))
+      wait ??= JSON.parse(readFileSync(waitFile, 'utf8'))
+      const store = catalog.stores.find((entry) => entry.store === body.store)
+      const item = catalog.menu.find((entry) => entry.store === body.store && entry.item === body.item)
+      if (!store || !item) {
+        connection.exec('ROLLBACK')
+        return [400, { error: 'invalid_order' }]
       }
 
       const now = clock()
@@ -141,11 +160,18 @@ export function createPreorderApi({ dbPath = defaultDb, clock = Date.now } = {})
       const startsAtMs = now + Math.round((baseQueue(wait, body.store, minute, weekday) + extraSec) * 1000)
       const prepSec = (item.service_s - store.handoff_s) * body.quantity + store.handoff_s
       const readyAtMs = startsAtMs + prepSec * 1000
-      connection.prepare('INSERT INTO preorder VALUES (?, ?, ?, ?, ?, ?, ?)').run(
-        body.id, body.store, body.item, body.quantity, startsAtMs, readyAtMs, prepSec,
+      const receipt = {
+        id: body.id, storeName: store.name, itemName: item.name, quantity: body.quantity,
+        totalVnd: (item.price_vnd + item.required_vnd) * body.quantity, note, orderedAtMs: now, readyAtMs,
+      }
+      connection.prepare(`
+        INSERT INTO preorder (id, store, item, quantity, startsAtMs, readyAtMs, prepSec, receipt)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        body.id, body.store, body.item, body.quantity, startsAtMs, readyAtMs, prepSec, JSON.stringify(receipt),
       )
       connection.exec('COMMIT')
-      return [201, { readyAtMs }]
+      return [201, receipt]
     } catch (error) {
       connection.exec('ROLLBACK')
       throw error

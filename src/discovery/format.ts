@@ -121,6 +121,6 @@ export const UNAVAILABLE_META: Record<
     badge: 'Không có đường',
   },
   missing_snapshot: {
-    badge: 'Thiếu dữ liệu',
+    badge: 'Chưa có thời gian chờ',
   },
 }
