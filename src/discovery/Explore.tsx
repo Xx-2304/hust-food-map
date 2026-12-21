@@ -1,17 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import hustLogo from '../../hust-logo.png'
+import { Settings } from '../Settings'
+import { useI18n } from '../i18n'
+import { MapDialog } from '../map/MapDialog'
 import { MapView } from '../map/MapView'
 import { nearestOrigin, route } from '../map/route'
 import {
   evaluateDeadline,
   type DeadlineResult,
 } from './deadline'
-import { predictTrend10m } from './predict'
+import { estimateStoreActivity, predictTrend10m } from './predict'
 import {
   BUDGET_PRESETS,
-  DEMO_TIMESTAMPS,
   DISTANCE_OPTIONS,
   LOAD_META,
-  SCENARIO_OPTIONS,
   TREND_META,
   UNAVAILABLE_META,
   WAIT_OPTIONS,
@@ -24,6 +26,9 @@ import {
   isOutsideOperatingHours,
 } from './format'
 import { rank } from './rank'
+import { PreorderDialog } from './PreorderDialog'
+import { OrderHistory } from './OrderHistory'
+import { StoreActivitySummary } from './StoreActivitySummary'
 import { StoreDetails } from './StoreDetails'
 import type {
   CampusNode,
@@ -32,8 +37,14 @@ import type {
   MenuItem,
   OrderMode,
   SortBy,
+  ScheduledPreorder,
+  Store,
+  StoreActivity,
   WaitTable,
 } from './types'
+
+type DiscoveryControl = 'filters' | 'deadline'
+type MapAccess = 'all' | 'route'
 
 function createInitialFilter(): Filter {
   return {
@@ -61,20 +72,27 @@ function parseDeadlineInt(raw: string, min: number): number | null {
 }
 
 export function Explore() {
+  const { t } = useI18n()
   const [data, setData] = useState<DiscoveryDataset | null>(null)
   const [waitTable, setWaitTable] = useState<WaitTable | null>(null)
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState(false)
 
   const [filter, setFilter] = useState<Filter>(createInitialFilter)
+  const [preorders, setPreorders] = useState<ScheduledPreorder[]>([])
+  const [ordering, setOrdering] = useState<{ store: Store; item: MenuItem } | null>(null)
   const [selectedStoreId, setSelectedStoreId] = useState<string | null>(null)
-  const [viewMode, setViewMode] = useState<'list' | 'map'>('list')
-  const [returnView, setReturnView] = useState<'list' | 'map'>('list')
+  const [mapAccess, setMapAccess] = useState<MapAccess | null>(null)
+  const [returnMapAccess, setReturnMapAccess] = useState<MapAccess | null>(null)
   const [mapStoreId, setMapStoreId] = useState<string | null>(null)
+  const [openControl, setOpenControl] = useState<DiscoveryControl | null>(null)
+  const searchRef = useRef<HTMLInputElement>(null)
+  const returnScrollRef = useRef(0)
   const gpsReqIdRef = useRef(0)
   const [gpsStatus, setGpsStatus] = useState<{
     kind: 'idle' | 'loading' | 'ok' | 'error'
     message: string | null
+    matchedOrigin?: string
   }>({ kind: 'idle', message: null })
 
   useEffect(() => {
@@ -100,11 +118,11 @@ export function Explore() {
     let active = true
     Promise.all([
       fetch('/data/discovery.json').then((res) => {
-        if (!res.ok) throw new Error(`Không tải được danh mục quán (${res.status})`)
+        if (!res.ok) throw new Error(`Food directory request failed (${res.status})`)
         return res.json() as Promise<DiscoveryDataset>
       }),
       fetch('/data/wait.json').then((res) => {
-        if (!res.ok) throw new Error(`Không tải được bảng dự báo (${res.status})`)
+        if (!res.ok) throw new Error(`Wait estimates request failed (${res.status})`)
         return res.json() as Promise<WaitTable>
       }),
     ])
@@ -114,9 +132,9 @@ export function Explore() {
         setWaitTable(waitData)
         setLoading(false)
       })
-      .catch((err: unknown) => {
+      .catch(() => {
         if (!active) return
-        setError(err instanceof Error ? err.message : 'Lỗi tải dữ liệu không xác định')
+        setError(true)
         setLoading(false)
       })
 
@@ -125,14 +143,32 @@ export function Explore() {
     }
   }, [])
 
-  // Keep live clock updated every 30s only when in live mode.
+  // Refresh forecasts using the current Vietnam time.
   useEffect(() => {
-    if (filter.mode !== 'live') return
     const timer = window.setInterval(() => {
-      setFilter((prev) => (prev.mode === 'live' ? { ...prev, now: new Date() } : prev))
+      setFilter((prev) => ({ ...prev, now: new Date() }))
     }, 30000)
     return () => window.clearInterval(timer)
-  }, [filter.mode])
+  }, [])
+
+  useEffect(() => {
+    const stream = new EventSource('/api/preorders/events')
+    stream.onmessage = (event) => {
+      setPreorders(JSON.parse(event.data) as ScheduledPreorder[])
+      setFilter((previous) => ({ ...previous, now: new Date() }))
+    }
+    return () => stream.close()
+  }, [])
+
+  const preordersByStore = useMemo(() => {
+    const grouped = new Map<string, ScheduledPreorder[]>()
+    for (const order of preorders) {
+      const orders = grouped.get(order.store) ?? []
+      orders.push(order)
+      grouped.set(order.store, orders)
+    }
+    return grouped
+  }, [preorders])
 
   const origins = useMemo(() => {
     if (!data) return []
@@ -164,36 +200,38 @@ export function Explore() {
     return map
   }, [data])
 
-  const soldOutIds = useMemo(() => {
-    const set = new Set<string>()
-    if (!data || filter.mode !== 'demo') return set
-    for (const s of data.sold_out) {
-      if (s.run === filter.run) set.add(s.item)
-    }
-    return set
-  }, [data, filter.mode, filter.run])
-
   const result = useMemo(() => {
     if (!data || !waitTable) return null
-    return rank(data, waitTable, filter)
-  }, [data, waitTable, filter])
+    return rank(data, waitTable, filter, t, preordersByStore)
+  }, [data, waitTable, filter, t, preordersByStore])
 
-  const outsideHoursLive = useMemo(() => {
-    if (!waitTable || filter.mode !== 'live') return false
-    return isOutsideOperatingHours(waitTable, filter.now)
-  }, [waitTable, filter.mode, filter.now])
+  const unfilteredMap = mapAccess === 'all' || (selectedStoreId !== null && returnMapAccess === 'all')
+  const mapResult = useMemo(() => {
+    if (!unfilteredMap || !data || !waitTable) return result
+    return rank(data, waitTable, {
+      ...filter,
+      query: '',
+      maxVnd: null,
+      category: null,
+      maxDistanceM: null,
+      maxWaitSec: null,
+    }, t, preordersByStore)
+  }, [unfilteredMap, data, waitTable, result, filter, t, preordersByStore])
+  const storeResult = selectedStoreId && returnMapAccess === 'all' ? mapResult : result
 
-  const activeScenario = useMemo(
-    () => SCENARIO_OPTIONS.find((s) => s.run === filter.run) ?? SCENARIO_OPTIONS[0],
-    [filter.run],
-  )
+  const activityByStore = useMemo(() => {
+    const activities = new Map<string, StoreActivity>()
+    if (!data || !waitTable) return activities
+    for (const store of data.stores) {
+      const orders = preordersByStore.get(store.store)
+      const load = orders ? { orders, lanes: store.lanes } : undefined
+      const activity = estimateStoreActivity(waitTable, store.store, filter.now, load)
+      if (activity) activities.set(store.store, activity)
+    }
+    return activities
+  }, [data, waitTable, filter.now, preordersByStore])
 
-  const activeTimestampLabel = useMemo(
-    () =>
-      DEMO_TIMESTAMPS.find((t) => t.asOfSec === filter.asOfSec)?.label ??
-      `${Math.round(filter.asOfSec / 60)}p`,
-    [filter.asOfSec],
-  )
+  const outsideHours = waitTable ? isOutsideOperatingHours(waitTable, filter.now) : false
 
   const extraFilterCount =
     (filter.category !== null ? 1 : 0) +
@@ -206,57 +244,24 @@ export function Explore() {
   }, [data, selectedStoreId])
 
   const selectedHit = useMemo(() => {
-    if (!result || !selectedStoreId) return null
-    return result.hits.find((h) => h.store.store === selectedStoreId) ?? null
-  }, [result, selectedStoreId])
+    if (!storeResult || !selectedStoreId) return null
+    return storeResult.hits.find((h) => h.store.store === selectedStoreId) ?? null
+  }, [storeResult, selectedStoreId])
 
   const selectedUnavailable = useMemo(() => {
-    if (!result || !selectedStoreId) return null
-    return result.unavailable.find((u) => u.store === selectedStoreId) ?? null
-  }, [result, selectedStoreId])
+    if (!storeResult || !selectedStoreId) return null
+    return storeResult.unavailable.find((u) => u.store === selectedStoreId) ?? null
+  }, [storeResult, selectedStoreId])
 
   const selectedFallback = useMemo(() => {
     if (!data || !waitTable || !selectedStore || selectedHit || selectedUnavailable) {
       return null
     }
-    const runInfo = data.runs.find((r) => r.run === filter.run)
-    const runStartUtc = runInfo ? runInfo.start_utc : Math.floor(filter.now.getTime() / 1000)
-    const asOfUtcSec =
-      filter.mode === 'demo'
-        ? runStartUtc + filter.asOfSec
-        : Math.floor(filter.now.getTime() / 1000)
-    const effectiveNow = filter.mode === 'demo' ? new Date(asOfUtcSec * 1000) : filter.now
-    const isDemoClosed =
-      filter.mode === 'demo' &&
-      data.conditions.some(
-        (c) => c.run === filter.run && c.store === selectedStore.store && c.is_open === 0,
-      )
-    const isClosed = isDemoClosed || (filter.mode === 'live' && outsideHoursLive)
-    const walk = route(data.paths, filter.origin, selectedStore.node)
-    const trend10m = isDemoClosed
-      ? ({ direction: 'closed', deltaSec: 0, label: 'Quán tạm đóng' } as const)
-      : isClosed
-        ? ({ direction: 'closed', deltaSec: 0, label: 'Sắp đóng cửa / Ngoài giờ bán' } as const)
-        : predictTrend10m(waitTable, selectedStore.store, effectiveNow)
-
     return {
-      walk,
-      trend10m,
-      filteredOut: !isClosed,
+      walk: route(data.paths, filter.origin, selectedStore.node),
+      trend10m: predictTrend10m(waitTable, selectedStore.store, filter.now, t),
     }
-  }, [
-    data,
-    waitTable,
-    selectedStore,
-    selectedHit,
-    selectedUnavailable,
-    filter.run,
-    filter.mode,
-    filter.asOfSec,
-    filter.now,
-    filter.origin,
-    outsideHoursLive,
-  ])
+  }, [data, waitTable, selectedStore, selectedHit, selectedUnavailable, filter.now, filter.origin, t])
 
   const currentOriginNode = nodesById.get(filter.origin)
   const originDisplayLabel = currentOriginNode
@@ -273,15 +278,16 @@ export function Explore() {
   const parsedBufferMin = parseDeadlineInt(deadlineDraft.bufferMin, 0) ?? 0
   const isDeadlineAvailableValid = parsedAvailableMin !== null
 
+  const deadlineResult = mapAccess ? mapResult : storeResult
   const deadlineByStore = useMemo(() => {
     const map = new Map<string, DeadlineResult>()
-    if (!deadline.enabled || parsedAvailableMin === null || !data || !result) return map
+    if (!deadline.enabled || parsedAvailableMin === null || !data || !deadlineResult) return map
     const availableSec = parsedAvailableMin * 60
     const eatSec = parsedEatMin * 60
     const bufferSec = parsedBufferMin * 60
-    for (const hit of result.hits) {
+    for (const hit of deadlineResult.hits) {
       const back = route(data.paths, hit.store.node, deadline.nextClass)
-      map.set(hit.store.store, evaluateDeadline(hit.timing, availableSec, eatSec, back, bufferSec))
+      map.set(hit.store.store, evaluateDeadline(hit.timing, availableSec, eatSec, back, bufferSec, t))
     }
     return map
   }, [
@@ -291,42 +297,50 @@ export function Explore() {
     parsedEatMin,
     parsedBufferMin,
     data,
-    result,
+    deadlineResult,
+    t,
   ])
 
   const selectedDeadline = selectedHit
     ? (deadlineByStore.get(selectedHit.store.store) ?? null)
     : null
 
-  function switchToLive() {
-    setFilter((prev) => ({ ...prev, mode: 'live', now: new Date() }))
+  function toggleControl(control: DiscoveryControl) {
+    setOpenControl((current) => current === control ? null : control)
   }
 
-  function switchToDemo(run: string, asOfSec?: number) {
-    setFilter((prev) => ({
-      ...prev,
-      mode: 'demo',
-      run,
-      asOfSec: asOfSec ?? prev.asOfSec,
-    }))
-  }
-
-  function openStoreDetails(storeId: string, fromView: 'list' | 'map' = viewMode) {
-    setReturnView(fromView)
+  function openStoreDetails(storeId: string, fromMap: MapAccess | null = null) {
+    if (!selectedStoreId) returnScrollRef.current = window.scrollY
+    setReturnMapAccess(fromMap)
+    setMapAccess(null)
     setSelectedStoreId(storeId)
     window.scrollTo({ top: 0 })
   }
 
   function handleBackToList() {
     setSelectedStoreId(null)
-    setViewMode(returnView)
+    setReturnMapAccess(null)
+    window.requestAnimationFrame(() => {
+      window.scrollTo({ top: returnScrollRef.current })
+      if (returnMapAccess) setMapAccess(returnMapAccess)
+    })
   }
 
   function handleShowRouteOnMap(storeId: string) {
-    setSelectedStoreId(null)
     setMapStoreId(storeId)
-    setViewMode('map')
-    window.scrollTo({ top: 0 })
+    setMapAccess('route')
+  }
+
+  function handleMapSearch(query: string) {
+    setFilter((previous) => ({ ...previous, query }))
+    setSelectedStoreId(null)
+    setReturnMapAccess(null)
+    setMapAccess(null)
+    window.requestAnimationFrame(() => {
+      const search = searchRef.current
+      search?.focus()
+      search?.setSelectionRange(query.length, query.length)
+    })
   }
 
   function handleUseGps() {
@@ -355,7 +369,8 @@ export function Explore() {
         setFilter((prev) => ({ ...prev, origin: matched }))
         setGpsStatus({
           kind: 'ok',
-          message: `Đã chọn điểm xuất phát gần bạn: ${matchedNode ? getOriginLabel(matchedNode) : matched}.`,
+          message: null,
+          matchedOrigin: matchedNode ? getOriginLabel(matchedNode) : matched,
         })
       },
       (err) => {
@@ -371,46 +386,24 @@ export function Explore() {
   }
 
   return (
-    <div className="min-h-screen bg-[#f4f5f7] text-slate-900">
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto max-w-4xl px-3 py-3 sm:px-5">
-          <div className="flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span
-                  aria-hidden="true"
-                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-red-700 text-xs font-extrabold text-white"
-                >
-                  BK
-                </span>
-                <h1 className="truncate text-lg font-bold tracking-tight text-slate-900">
-                  Bách khoa Food Map
-                </h1>
-              </div>
-              <p className="mt-0.5 text-xs text-slate-600">
-                So sánh Đặt trước &amp; Đến quán mới gọi · Xu hướng 10 phút tới
-              </p>
-            </div>
-            <span className="shrink-0 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium tabular-nums text-slate-700">
-              {filter.mode === 'live'
-                ? `${formatVnDateClock(filter.now)} VN`
-                : `${activeTimestampLabel} Demo`}
-            </span>
+    <div className="app-shell">
+      <header className="app-header">
+        <div className="app-width app-header-inner">
+          <div className="app-brand">
+            <img className="app-mark" src={hustLogo} width={183} height={275} alt="HUST" />
+            <h1>Bách khoa Food Map</h1>
           </div>
-
-          <div
-            role="note"
-            className="mt-2.5 rounded-xl border border-amber-200 bg-amber-50/90 px-3 py-1.5 text-xs font-medium text-amber-950"
-          >
-            Dữ liệu quán &amp; dự báo là giả lập · Bản đồ nền OpenStreetMap
+          <div className="app-header-actions">
+            <OrderHistory />
+            <Settings />
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-4xl px-3 py-3 sm:px-5 sm:py-5">
+      <main className="app-width app-main">
         {loading && (
           <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-600 shadow-xs">
-            Đang tải dữ liệu quán ăn và mô hình dự báo…
+            {t('Đang tải danh sách quán…', 'Loading food places…')}
           </div>
         )}
 
@@ -419,8 +412,7 @@ export function Explore() {
             role="alert"
             className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-900"
           >
-            <p className="font-semibold">Không thể tải dữ liệu</p>
-            <p className="mt-1 text-xs">{error}</p>
+            <p>{t('Chưa tải được danh sách quán. Vui lòng tải lại trang.', 'Food places could not be loaded. Please reload the page.')}</p>
           </div>
         )}
 
@@ -430,167 +422,61 @@ export function Explore() {
               <StoreDetails
                 hit={selectedHit}
                 unavailable={selectedUnavailable}
-                filteredOut={selectedFallback?.filteredOut ?? false}
                 fallbackWalk={selectedFallback?.walk ?? null}
                 fallbackTrend10m={selectedFallback?.trend10m ?? null}
                 store={selectedStore}
+                activity={activityByStore.get(selectedStore.store)}
                 menu={menuByStore.get(selectedStore.store) ?? []}
-                mode={filter.mode}
                 orderMode={filter.orderMode}
-                originLabel={originDisplayLabel}
-                nodesById={nodesById}
-                soldOutIds={soldOutIds}
+                originLabel={t(originDisplayLabel)}
                 deadline={selectedDeadline}
-                nextClassLabel={nextClassDisplayLabel}
-                backLabel={returnView === 'map' ? 'Quay lại bản đồ' : 'Quay lại danh sách'}
+                nextClassLabel={t(nextClassDisplayLabel)}
+                backLabel={returnMapAccess ? t("Quay lại bản đồ") : t("Quay lại danh sách")}
                 onBack={handleBackToList}
                 onShowRoute={() => handleShowRouteOnMap(selectedStore.store)}
+                onPreorder={selectedHit ? () => setOrdering({ store: selectedStore, item: selectedHit.item }) : undefined}
               />
             ) : (
-              <div className="space-y-3">
-                {/* Operating hours banner in live mode */}
-                {outsideHoursLive && (
-                  <section
-                    role="status"
-                    className="rounded-2xl border border-red-200 bg-red-50 p-3.5 text-red-950 shadow-xs"
-                  >
-                    <p className="text-sm font-semibold">
-                      Ngoài giờ phục vụ (07:00–18:00 giờ Việt Nam)
-                    </p>
-                    <p className="mt-1 text-xs text-red-900">
-                      Hiện là {formatVnDateClock(filter.now)}. Dự báo trực tiếp chỉ hoạt động
-                      trong khung 07:00–18:00 — bạn có thể xem thử kịch bản ca trưa để trải
-                      nghiệm đầy đủ.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => switchToDemo('quiet', 0)}
-                      className="mt-2.5 inline-flex items-center rounded-xl bg-red-700 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-red-800 active:bg-red-900"
-                    >
-                      Xem thử ca trưa 11:30
-                    </button>
-                  </section>
-                )}
-
-                {/* Compact scenario switcher */}
-                <section
-                  aria-label="Kịch bản demo"
-                  data-testid="scenario-switcher"
-                  className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-slate-700">Chế độ dữ liệu</span>
-                    <span className="text-[11px] text-slate-500">
-                      {filter.mode === 'live'
-                        ? `Trực tiếp · ${formatVnDateClock(filter.now)}`
-                        : `${activeScenario.description} · ${activeTimestampLabel}`}
-                    </span>
-                  </div>
-
-                  <div className="mt-2 flex flex-wrap gap-1.5">
-                    <button
-                      type="button"
-                      data-testid="scenario-live"
-                      aria-pressed={filter.mode === 'live'}
-                      onClick={switchToLive}
-                      className={`rounded-full border px-2.5 py-1 text-xs font-medium transition ${
-                        filter.mode === 'live'
-                          ? 'border-red-700 bg-red-700 text-white'
-                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                      }`}
-                    >
-                      Hiện tại
-                    </button>
-                    {SCENARIO_OPTIONS.map((scenario) => {
-                      const active = filter.mode === 'demo' && filter.run === scenario.run
-                      return (
-                        <button
-                          key={scenario.run}
-                          type="button"
-                          data-testid={`scenario-${scenario.run}`}
-                          aria-pressed={active}
-                          onClick={() => switchToDemo(scenario.run)}
-                          className={`rounded-full border px-2.5 py-1 text-xs font-medium transition ${
-                            active
-                              ? 'border-red-700 bg-red-700 text-white'
-                              : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                          }`}
-                        >
-                          {scenario.label}{' '}
-                          <span
-                            className={`font-mono text-[10px] ${
-                              active ? 'text-red-100' : 'text-slate-400'
-                            }`}
-                          >
-                            {scenario.run}
-                          </span>
-                        </button>
-                      )
-                    })}
-                  </div>
-
-                  {filter.mode === 'demo' && (
-                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-slate-100 pt-2">
-                      <span className="mr-1 text-[11px] font-medium text-slate-500">
-                        Mốc demo:
-                      </span>
-                      {DEMO_TIMESTAMPS.map((ts) => {
-                        const active = filter.asOfSec === ts.asOfSec
-                        return (
-                          <button
-                            key={ts.asOfSec}
-                            type="button"
-                            data-testid={`time-${ts.asOfSec}`}
-                            aria-pressed={active}
-                            onClick={() =>
-                              setFilter((prev) => ({
-                                ...prev,
-                                mode: 'demo',
-                                asOfSec: ts.asOfSec,
-                              }))
-                            }
-                            className={`rounded-lg border px-2.5 py-1 text-xs font-semibold tabular-nums transition ${
-                              active
-                                ? 'border-slate-900 bg-slate-900 text-white'
-                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-                            }`}
-                          >
-                            {ts.label}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  )}
+              <div className="discovery-layout">
+                <section className="discovery-search" aria-labelledby="search-heading">
+                  <h2 id="search-heading">{t("Tìm món quanh Bách khoa")}</h2>
+                  <label className="search-field">
+                    <span className="sr-only">{t("Tìm món hoặc quán")}</span>
+                    <input
+                      id="search-input"
+                      ref={searchRef}
+                      type="search"
+                      placeholder={t("Tìm món hoặc quán")}
+                      value={filter.query}
+                      onChange={(e) => setFilter((prev) => ({ ...prev, query: e.target.value }))}
+                    />
+                  </label>
                 </section>
 
-                {/* Filter controls */}
-                <section
-                  aria-label="Bộ lọc tìm quán"
-                  className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs"
-                >
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <aside className="discovery-controls" aria-label={t("Tùy chọn tìm quán")}>
+                  <div className="control-panel location-panel">
                     <div className="min-w-0">
                       <label
                         htmlFor="origin-select"
-                        className="mb-1 block text-xs font-semibold text-slate-700"
+                        className="field-label"
                       >
-                        Điểm xuất phát
+                        {t("Điểm xuất phát")}
                       </label>
-                      <div className="flex items-center gap-1.5">
+                      <div className="location-field">
                         <select
                           id="origin-select"
-                          aria-label="Điểm xuất phát"
+                          aria-label={t("Điểm xuất phát")}
                           value={filter.origin}
                           onChange={(e) => {
                             gpsReqIdRef.current += 1
                             setFilter((prev) => ({ ...prev, origin: e.target.value }))
                             setGpsStatus({ kind: 'idle', message: null })
                           }}
-                          className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-red-600 focus:outline-none focus:ring-2 focus:ring-red-100"
+                          className="ui-field"
                         >
                           {origins.map((origin) => (
                             <option key={origin.node} value={origin.node}>
-                              {getOriginLabel(origin)}
+                              {t(getOriginLabel(origin))}
                             </option>
                           ))}
                         </select>
@@ -599,12 +485,12 @@ export function Explore() {
                           data-testid="use-gps-btn"
                           disabled={gpsStatus.kind === 'loading'}
                           onClick={handleUseGps}
-                          className="shrink-0 rounded-xl border border-slate-300 bg-slate-50 px-2.5 py-2 text-xs font-semibold text-slate-800 transition hover:bg-slate-100 disabled:opacity-60"
+                          className="ui-button ui-button-secondary"
                         >
-                          {gpsStatus.kind === 'loading' ? 'Đang tìm…' : 'Dùng GPS'}
+                          {gpsStatus.kind === 'loading' ? t("Đang tìm…") : t("Dùng GPS")}
                         </button>
                       </div>
-                      {gpsStatus.message && (
+                      {(gpsStatus.message || gpsStatus.matchedOrigin) && (
                         <p
                           role={gpsStatus.kind === 'error' ? 'alert' : 'status'}
                           data-testid="gps-status"
@@ -612,74 +498,23 @@ export function Explore() {
                             gpsStatus.kind === 'error' ? 'text-rose-700' : 'text-emerald-800'
                           }`}
                         >
-                          {gpsStatus.message}
+                          {gpsStatus.matchedOrigin
+                            ? t(`Đã chọn điểm xuất phát gần bạn: ${t(gpsStatus.matchedOrigin)}.`, `Selected the nearest starting point: ${t(gpsStatus.matchedOrigin)}.`)
+                            : t(gpsStatus.message ?? '')}
                         </p>
                       )}
                     </div>
 
-                    <label className="block min-w-0">
-                      <span className="mb-1 block text-xs font-semibold text-slate-700">
-                        Tìm món hoặc quán
-                      </span>
-                      <input
-                        id="search-input"
-                        type="search"
-                        aria-label="Tìm món hoặc quán"
-                        placeholder="Tìm món hoặc quán (vd: com ga)..."
-                        value={filter.query}
-                        onChange={(e) =>
-                          setFilter((prev) => ({ ...prev, query: e.target.value }))
-                        }
-                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-red-600 focus:outline-none focus:ring-2 focus:ring-red-100"
-                      />
-                    </label>
-                  </div>
-
-                  {/* Budget presets + custom input */}
-                  <div className="mt-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label
-                        htmlFor="budget-input"
-                        className="text-xs font-semibold text-slate-700"
-                      >
-                        Ngân sách tối đa (VND)
-                      </label>
-                      <span className="text-[11px] tabular-nums text-slate-500">
-                        {filter.maxVnd !== null
-                          ? `≤ ${formatVnd(filter.maxVnd)} (gồm phụ phí)`
-                          : 'Không giới hạn'}
-                      </span>
-                    </div>
-                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                      {BUDGET_PRESETS.map((preset) => {
-                        const active = filter.maxVnd === preset.value
-                        return (
-                          <button
-                            key={preset.label}
-                            type="button"
-                            aria-pressed={active}
-                            onClick={() =>
-                              setFilter((prev) => ({ ...prev, maxVnd: preset.value }))
-                            }
-                            className={`rounded-full border px-2.5 py-1 text-xs font-medium tabular-nums transition ${
-                              active
-                                ? 'border-slate-900 bg-slate-900 text-white'
-                                : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                            }`}
-                          >
-                            {preset.label}
-                          </button>
-                        )
-                      })}
+                    <div className="budget-field">
+                      <label htmlFor="budget-input" className="field-label">{t('Ngân sách (nghìn đồng)', 'Budget (thousand VND)')}</label>
                       <input
                         id="budget-input"
                         type="number"
                         inputMode="numeric"
                         min={0}
-                        step={1000}
-                        aria-label="Ngân sách tối đa (VND)"
-                        placeholder="Nhập VND..."
-                        value={filter.maxVnd ?? ''}
+                        step={1}
+                        placeholder={t("Không giới hạn")}
+                        value={filter.maxVnd === null ? '' : filter.maxVnd / 1000}
                         onChange={(e) => {
                           const raw = e.target.value.trim()
                           if (raw === '') {
@@ -690,131 +525,235 @@ export function Explore() {
                           if (Number.isFinite(parsed)) {
                             setFilter((prev) => ({
                               ...prev,
-                              maxVnd: Math.max(0, Math.round(parsed)),
+                              maxVnd: Math.max(0, Math.round(parsed * 1000)),
                             }))
                           }
                         }}
-                        className="w-28 rounded-xl border border-slate-300 bg-white px-2.5 py-1 text-xs tabular-nums text-slate-900 placeholder:text-slate-400 focus:border-red-600 focus:outline-none focus:ring-2 focus:ring-red-100"
+                        className="ui-field tabular-nums"
                       />
                     </div>
                   </div>
 
-                  {/* Order mode preference + sort */}
-                  <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-[1fr_auto]">
-                    <div
-                      role="group"
-                      aria-label="Ưu tiên xếp hạng"
-                      className="grid grid-cols-2 rounded-xl bg-slate-100 p-1"
+                  <div className="control-menu" role="group" aria-label={t("Công cụ tìm quán")}>
+                    <button
+                      type="button"
+                      className="ui-choice"
+                      aria-expanded={openControl === 'filters'}
+                      aria-controls="filter-options"
+                      onClick={() => toggleControl('filters')}
                     >
-                      {(
-                        [
-                          { value: 'walk_in', label: 'Đến quán mới gọi' },
-                          { value: 'pre_order', label: 'Đặt trước' },
-                        ] as { value: OrderMode; label: string }[]
-                      ).map((opt) => {
-                        const active = filter.orderMode === opt.value
-                        return (
-                          <button
-                            key={opt.value}
-                            type="button"
-                            aria-pressed={active}
-                            onClick={() =>
-                              setFilter((prev) => ({ ...prev, orderMode: opt.value }))
-                            }
-                            className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
-                              active
-                                ? 'bg-white text-red-700 shadow-xs'
-                                : 'text-slate-600 hover:text-slate-900'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        )
-                      })}
-                    </div>
-
-                    <label className="flex items-center gap-2 sm:justify-end">
-                      <span className="shrink-0 text-xs font-semibold text-slate-700">
-                        Sắp xếp
-                      </span>
-                      <select
-                        aria-label="Sắp xếp theo"
-                        value={filter.sortBy}
-                        onChange={(e) =>
-                          setFilter((prev) => ({
-                            ...prev,
-                            sortBy: e.target.value as SortBy,
-                          }))
-                        }
-                        className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-900 focus:border-red-600 focus:outline-none focus:ring-2 focus:ring-red-100 sm:w-auto"
-                      >
-                        <option value="fastest">Nhanh nhất</option>
-                        <option value="cheapest">Rẻ nhất</option>
-                        <option value="nearest">Gần nhất</option>
-                      </select>
-                    </label>
+                      <span>{t("Bộ lọc")}</span>
+                      {extraFilterCount > 0 && <span className="control-summary">{t(`${extraFilterCount} đang bật`, `${extraFilterCount} active`)}</span>}
+                    </button>
+                    <button
+                      type="button"
+                      className="ui-choice"
+                      aria-expanded={openControl === 'deadline'}
+                      aria-controls="deadline-options"
+                      onClick={() => toggleControl('deadline')}
+                    >
+                      <span>{t('Kịp giờ học')}</span>
+                      {deadline.enabled && <span className="control-summary">{t("Đang bật")}</span>}
+                    </button>
                   </div>
 
-                  {/* Next class deadline checker */}
-                  <div className="mt-2.5 border-t border-slate-100 pt-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
+                  <section
+                    id="filter-options"
+                    className="control-panel"
+                    aria-label={t("Bộ lọc và sắp xếp")}
+                    hidden={openControl !== 'filters'}
+                  >
+                    <div className="control-body">
+                      <p className="field-label">{t("Ngân sách gồm phụ phí")}</p>
+                      <div className="option-grid" role="group" aria-label={t("Chọn nhanh ngân sách")}>
+                        {BUDGET_PRESETS.map((preset) => {
+                          const active = filter.maxVnd === preset.value
+                          return (
+                            <button
+                              key={t(preset.label)}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() =>
+                                setFilter((prev) => ({ ...prev, maxVnd: preset.value }))
+                              }
+                              className="ui-choice"
+                            >
+                              {t(preset.label)}
+                            </button>
+                          )
+                        })}
+                      </div>
+                      {/* Order mode preference + sort */}
+                      <div className="filter-options">
+                        <div
+                          role="group"
+                          aria-label={t("Ưu tiên xếp hạng")}
+                          className="switch-control"
+                        >
+                          {(
+                            [
+                              { value: 'walk_in', label: t("Gọi tại quán") },
+                              { value: 'pre_order', label: t("Đặt trước") },
+                            ] as { value: OrderMode; label: string }[]
+                          ).map((opt) => {
+                            const active = filter.orderMode === opt.value
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() =>
+                                  setFilter((prev) => ({ ...prev, orderMode: opt.value }))
+                                }
+                                className="ui-choice"
+                              >
+                                {t(opt.label)}
+                              </button>
+                            )
+                          })}
+                        </div>
+
+                        <label className="block">
+                          <span className="field-label">
+                            {t("Sắp xếp")}
+                          </span>
+                          <select
+                            aria-label={t("Sắp xếp theo")}
+                            value={filter.sortBy}
+                            onChange={(e) =>
+                              setFilter((prev) => ({
+                                ...prev,
+                                sortBy: e.target.value as SortBy,
+                              }))
+                            }
+                            className="ui-field"
+                          >
+                            <option value="fastest">{t("Nhanh nhất")}</option>
+                            <option value="cheapest">{t("Rẻ nhất")}</option>
+                            <option value="nearest">{t("Gần nhất")}</option>
+                          </select>
+                        </label>
+                      </div>
+
+                      <div className="filter-options">
+                        <label className="block">
+                          <span className="field-label">
+                            {t("Loại món")}
+                          </span>
+                          <select
+                            aria-label={t("Loại món")}
+                            value={filter.category ?? ''}
+                            onChange={(e) =>
+                              setFilter((prev) => ({
+                                ...prev,
+                                category: e.target.value === '' ? null : e.target.value,
+                              }))
+                            }
+                            className="ui-field"
+                          >
+                            <option value="">{t("Tất cả")}</option>
+                            {categories.map((cat) => (
+                              <option key={t(cat)} value={cat}>
+                                {t(cat)}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <label className="block">
+                          <span className="field-label">
+                            {t("Khoảng cách tối đa")}
+                          </span>
+                          <select
+                            aria-label={t("Khoảng cách tối đa")}
+                            value={filter.maxDistanceM ?? ''}
+                            onChange={(e) =>
+                              setFilter((prev) => ({
+                                ...prev,
+                                maxDistanceM:
+                                  e.target.value === '' ? null : Number(e.target.value),
+                              }))
+                            }
+                            className="ui-field"
+                          >
+                            {DISTANCE_OPTIONS.map((opt) => (
+                              <option key={t(opt.label)} value={opt.value}>
+                                {t(opt.label)}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <label className="block">
+                          <span className="field-label">
+                            {t("Chờ tại quầy tối đa")}
+                          </span>
+                          <select
+                            aria-label={t("Chờ tại quầy tối đa")}
+                            value={filter.maxWaitSec ?? ''}
+                            onChange={(e) =>
+                              setFilter((prev) => ({
+                                ...prev,
+                                maxWaitSec:
+                                  e.target.value === '' ? null : Number(e.target.value),
+                              }))
+                            }
+                            className="ui-field"
+                          >
+                            {WAIT_OPTIONS.map((opt) => (
+                              <option key={t(opt.label)} value={opt.value}>
+                                {t(opt.label)}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      </div>
+                    </div>
+                  </section>
+
+                  <section
+                    id="deadline-options"
+                    className="control-panel"
+                    aria-label={t('Kịp giờ học')}
+                    hidden={openControl !== 'deadline'}
+                  >
+                    <div className="deadline-heading">
+                      <span>{t('Tính giờ đến lớp', 'Check class arrival time')}</span>
                       <button
                         type="button"
                         data-testid="deadline-toggle"
+                        aria-label={t('Tính giờ đến lớp', 'Check class arrival time')}
                         aria-pressed={deadline.enabled}
-                        onClick={() =>
-                          setDeadline((prev) => ({ ...prev, enabled: !prev.enabled }))
-                        }
-                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition ${
-                          deadline.enabled
-                            ? 'border-red-700 bg-red-700 text-white'
-                            : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
-                        }`}
+                        onClick={() => setDeadline((prev) => ({ ...prev, enabled: !prev.enabled }))}
+                        className="ui-choice"
                       >
-                        <span>Tiết học tiếp theo</span>
-                        <span
-                          className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
-                            deadline.enabled
-                              ? 'bg-white/20 text-white'
-                              : 'bg-slate-200 text-slate-600'
-                          }`}
-                        >
-                          {deadline.enabled ? 'Đang bật' : 'Tắt'}
-                        </span>
+                        {deadline.enabled ? t("Đang bật") : t("Đang tắt")}
                       </button>
-                      {deadline.enabled && (
-                        <span className="text-[11px] text-slate-500 tabular-nums">
-                          {isDeadlineAvailableValid
-                            ? `Về ${nextClassDisplayLabel} trong ${parsedAvailableMin}p`
-                            : 'Nhập số phút còn lại hợp lệ (≥ 1 phút)'}
-                        </span>
-                      )}
                     </div>
-
                     {deadline.enabled && (
-                      <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
-                        <label className="block">
-                          <span className="mb-1 block text-[11px] font-medium text-slate-600">
-                            Giảng đường tiết sau
+                      <div className="control-body deadline-fields">
+                        <label className="deadline-classroom">
+                          <span className="field-label">
+                            {t("Giảng đường tiết sau")}
                           </span>
                           <select
-                            aria-label="Giảng đường tiết tiếp theo"
+                            aria-label={t("Giảng đường tiết tiếp theo")}
                             value={deadline.nextClass}
                             onChange={(e) =>
                               setDeadline((prev) => ({ ...prev, nextClass: e.target.value }))
                             }
-                            className="w-full rounded-xl border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900"
+                            className="ui-field"
                           >
                             {origins.map((origin) => (
                               <option key={origin.node} value={origin.node}>
-                                {getOriginLabel(origin)}
+                                {t(getOriginLabel(origin))}
                               </option>
                             ))}
                           </select>
                         </label>
                         <label className="block">
-                          <span className="mb-1 block text-[11px] font-medium text-slate-600">
-                            Còn (phút)
+                          <span className="field-label">
+                            {t("Còn (phút)")}
                           </span>
                           <input
                             id="deadline-available-min"
@@ -822,8 +761,9 @@ export function Explore() {
                             inputMode="numeric"
                             min={1}
                             step={1}
-                            aria-label="Số phút còn lại"
+                            aria-label={t("Số phút còn lại")}
                             aria-invalid={!isDeadlineAvailableValid}
+                            aria-describedby={isDeadlineAvailableValid ? undefined : 'deadline-available-hint'}
                             value={deadlineDraft.availableMin}
                             onChange={(e) =>
                               setDeadlineDraft((prev) => ({
@@ -831,23 +771,12 @@ export function Explore() {
                                 availableMin: e.target.value,
                               }))
                             }
-                            className={`w-full rounded-xl border bg-white px-2 py-1.5 text-xs tabular-nums text-slate-900 ${
-                              isDeadlineAvailableValid ? 'border-slate-300' : 'border-rose-400'
-                            }`}
+                            className="ui-field tabular-nums"
                           />
-                          {!isDeadlineAvailableValid && (
-                            <span
-                              role="alert"
-                              data-testid="deadline-available-hint"
-                              className="mt-1 block text-[11px] font-medium text-rose-700"
-                            >
-                              Nhập ít nhất 1 phút
-                            </span>
-                          )}
                         </label>
                         <label className="block">
-                          <span className="mb-1 block text-[11px] font-medium text-slate-600">
-                            Ăn (phút)
+                          <span className="field-label">
+                            {t("Ăn (phút)")}
                           </span>
                           <input
                             id="deadline-eat-min"
@@ -855,7 +784,7 @@ export function Explore() {
                             inputMode="numeric"
                             min={0}
                             step={1}
-                            aria-label="Thời gian ăn (phút)"
+                            aria-label={t("Thời gian ăn (phút)")}
                             value={deadlineDraft.eatMin}
                             onChange={(e) =>
                               setDeadlineDraft((prev) => ({
@@ -863,12 +792,12 @@ export function Explore() {
                                 eatMin: e.target.value,
                               }))
                             }
-                            className="w-full rounded-xl border border-slate-300 bg-white px-2 py-1.5 text-xs tabular-nums text-slate-900"
+                            className="ui-field tabular-nums"
                           />
                         </label>
                         <label className="block">
-                          <span className="mb-1 block text-[11px] font-medium text-slate-600">
-                            Dự phòng (phút)
+                          <span className="field-label">
+                            {t("Dự phòng (phút)")}
                           </span>
                           <input
                             id="deadline-buffer-min"
@@ -876,7 +805,7 @@ export function Explore() {
                             inputMode="numeric"
                             min={0}
                             step={1}
-                            aria-label="Thời gian dự phòng (phút)"
+                            aria-label={t("Thời gian dự phòng (phút)")}
                             value={deadlineDraft.bufferMin}
                             onChange={(e) =>
                               setDeadlineDraft((prev) => ({
@@ -884,487 +813,383 @@ export function Explore() {
                                 bufferMin: e.target.value,
                               }))
                             }
-                            className="w-full rounded-xl border border-slate-300 bg-white px-2 py-1.5 text-xs tabular-nums text-slate-900"
+                            className="ui-field tabular-nums"
                           />
                         </label>
+                        {!isDeadlineAvailableValid && (
+                          <p
+                            id="deadline-available-hint"
+                            role="alert"
+                            data-testid="deadline-available-hint"
+                            className="deadline-error"
+                          >
+                            {t("Nhập ít nhất 1 phút")}
+                          </p>
+                        )}
                       </div>
                     )}
-                  </div>
+                  </section>
 
-                  {/* Additional filters collapsed by default for clean 360px layout */}
-                  <details className="mt-2.5 border-t border-slate-100 pt-2">
-                    <summary className="flex cursor-pointer select-none items-center justify-between text-xs font-semibold text-slate-600 hover:text-slate-900">
-                      <span>Bộ lọc thêm (loại món, khoảng cách, chờ)</span>
-                      {extraFilterCount > 0 && (
-                        <span className="rounded-full bg-red-100 px-2 py-0.5 text-[10px] font-bold text-red-800">
-                          {extraFilterCount} đang bật
-                        </span>
-                      )}
-                    </summary>
-                    <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-3">
-                      <label className="block">
-                        <span className="mb-1 block text-[11px] font-medium text-slate-600">
-                          Loại món
-                        </span>
-                        <select
-                          aria-label="Loại món"
-                          value={filter.category ?? ''}
-                          onChange={(e) =>
-                            setFilter((prev) => ({
-                              ...prev,
-                              category: e.target.value === '' ? null : e.target.value,
-                            }))
-                          }
-                          className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
-                        >
-                          <option value="">Tất cả</option>
-                          {categories.map((cat) => (
-                            <option key={cat} value={cat}>
-                              {cat}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
+                </aside>
 
-                      <label className="block">
-                        <span className="mb-1 block text-[11px] font-medium text-slate-600">
-                          Khoảng cách tối đa
-                        </span>
-                        <select
-                          aria-label="Khoảng cách tối đa"
-                          value={filter.maxDistanceM ?? ''}
-                          onChange={(e) =>
-                            setFilter((prev) => ({
-                              ...prev,
-                              maxDistanceM:
-                                e.target.value === '' ? null : Number(e.target.value),
-                            }))
-                          }
-                          className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
-                        >
-                          {DISTANCE_OPTIONS.map((opt) => (
-                            <option key={opt.label} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-
-                      <label className="block">
-                        <span className="mb-1 block text-[11px] font-medium text-slate-600">
-                          Chờ tại quầy tối đa
-                        </span>
-                        <select
-                          aria-label="Chờ tại quầy tối đa"
-                          value={filter.maxWaitSec ?? ''}
-                          onChange={(e) =>
-                            setFilter((prev) => ({
-                              ...prev,
-                              maxWaitSec:
-                                e.target.value === '' ? null : Number(e.target.value),
-                            }))
-                          }
-                          className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900"
-                        >
-                          {WAIT_OPTIONS.map((opt) => (
-                            <option key={opt.label} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
+                <div className="discovery-results">
+                  <div className="results-toolbar">
+                    <div className="results-meta">
+                      <h2>{t('Kết quả', 'Results')}</h2>
+                      <p>{formatVnDateClock(filter.now)} · {t('Giờ Việt Nam', 'Vietnam time')}</p>
                     </div>
-                  </details>
-                </section>
-
-                {/* View mode toggle + Results header */}
-                <div className="flex flex-wrap items-center justify-between gap-2 px-0.5 text-xs text-slate-600">
-                  <p>
-                    Tìm thấy{' '}
-                    <strong className="font-bold tabular-nums text-slate-900">
-                      {result.hits.length}
-                    </strong>{' '}
-                    quán phù hợp từ <strong className="text-slate-800">{originDisplayLabel}</strong>
-                  </p>
-                  <div
-                    role="group"
-                    aria-label="Chế độ hiển thị"
-                    className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5"
-                  >
-                    <button
-                      type="button"
-                      data-testid="view-list"
-                      aria-pressed={viewMode === 'list'}
-                      onClick={() => setViewMode('list')}
-                      className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
-                        viewMode === 'list'
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Danh sách
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="view-map"
-                      aria-pressed={viewMode === 'map'}
-                      onClick={() => setViewMode('map')}
-                      className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
-                        viewMode === 'map'
-                          ? 'bg-white text-red-700 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      Bản đồ
-                    </button>
                   </div>
-                </div>
 
-                {viewMode === 'map' ? (
-                  <MapView
-                    data={data}
-                    nodesById={nodesById}
-                    origin={filter.origin}
-                    originLabel={originDisplayLabel}
-                    result={result}
-                    selectedStoreId={mapStoreId}
-                    deadlineByStore={
-                      deadline.enabled && isDeadlineAvailableValid ? deadlineByStore : undefined
-                    }
-                    nextClassLabel={nextClassDisplayLabel}
-                    onSelectStore={setMapStoreId}
-                    onOpenDetails={(storeId) => openStoreDetails(storeId, 'map')}
-                    onBackToList={() => setViewMode('list')}
-                  />
-                ) : result.hits.length > 0 ? (
-                  <div className="space-y-3">
-                    {result.hits.map((hit, idx) => {
-                      const loadInfo = LOAD_META[hit.loadLevel]
-                      const trendInfo = TREND_META[hit.trend10m.direction]
-                      const pre = hit.timing.preOrder
-                      const walkIn = hit.timing.walkIn
+                  {outsideHours && (
+                    <p role="status" className="hours-notice text-sm">
+                      {t('Dự báo có từ 07:00 đến 00:00 giờ Việt Nam.', 'Forecasts are available from 07:00 to midnight Vietnam time.')}
+                    </p>
+                  )}
 
-                      return (
-                        <article
-                          key={hit.store.store}
-                          data-testid={`store-card-${hit.store.store}`}
-                          className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs transition hover:border-slate-300"
-                        >
-                          {/* Header row */}
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-md bg-slate-900 px-1.5 text-[11px] font-bold tabular-nums text-white">
-                                  #{idx + 1}
-                                </span>
-                                <h2 className="truncate text-base font-bold text-slate-900">
-                                  {hit.store.name}
-                                </h2>
+                  {result.hits.length > 0 ? (
+                    <div className="store-list">
+                      {result.hits.map((hit) => {
+                        const loadInfo = LOAD_META[hit.loadLevel]
+                        const trendInfo = TREND_META[hit.trend10m.direction]
+                        const pre = hit.timing.preOrder
+                        const walkIn = hit.timing.walkIn
+
+                        return (
+                          <article
+                            key={hit.store.store}
+                            data-testid={`store-card-${hit.store.store}`}
+                            className="store-card"
+                          >
+                            {/* Header row */}
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <h3 className="store-title">{hit.store.name}</h3>
+                                <p className="store-distance">
+                                  {hit.store.address ?? t(hit.store.store_type)} · {hit.walk.meters} m (~
+                                  {formatDuration(hit.walk.walkSec, t)})
+                                </p>
                               </div>
-                              <p className="mt-0.5 text-xs text-slate-500 tabular-nums">
-                                {hit.store.store_type} · {hit.walk.meters} m (~
-                                {formatDuration(hit.walk.walkSec)})
-                              </p>
+                              <span
+                                className="store-status"
+                              >
+                                {t(loadInfo.label)}
+                              </span>
                             </div>
-                            <span
-                              className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${loadInfo.className}`}
-                            >
-                              {loadInfo.label}
-                            </span>
-                          </div>
 
-                          {/* Matched item + price */}
-                          <div className="mt-2 rounded-xl bg-slate-50 px-2.5 py-1.5">
-                            <div className="flex items-baseline justify-between gap-2">
-                              <span className="min-w-0 truncate text-sm font-semibold text-slate-900">
-                                {hit.item.name}
-                              </span>
-                              <span className="shrink-0 text-sm font-bold tabular-nums text-slate-900">
-                                {formatVnd(hit.totalPriceVnd)}
-                              </span>
+                            <StoreActivitySummary activity={activityByStore.get(hit.store.store)} />
+
+                            {/* Matched item + price */}
+                            <div className="store-item">
+                              <div className="flex items-baseline justify-between gap-2">
+                                <span className="min-w-0 text-sm font-semibold">
+                                  {hit.item.name}
+                                </span>
+                                <span className="store-price">
+                                  {formatVnd(hit.totalPriceVnd, t)}
+                                </span>
+                              </div>
+                              {hit.item.required_vnd > 0 && (
+                                <p className="mt-0.5 text-[11px] text-amber-800 tabular-nums">
+                                  {t(
+                                    `Giá gốc ${formatVnd(hit.item.price_vnd, t)} + ${formatVnd(hit.item.required_vnd, t)} phụ phí bắt buộc`,
+                                    `${formatVnd(hit.item.price_vnd, t)} + ${formatVnd(hit.item.required_vnd, t)} required fee`,
+                                  )}
+                                </p>
+                              )}
                             </div>
-                            {hit.item.required_vnd > 0 && (
-                              <p className="mt-0.5 text-[11px] text-amber-800 tabular-nums">
-                                Giá gốc {formatVnd(hit.item.price_vnd)} +{' '}
-                                {formatVnd(hit.item.required_vnd)} phụ phí bắt buộc
+
+                            {/* Side-by-side comparison */}
+                            <div className="forecast-grid">
+                              {/* Pre-order block */}
+                              <div
+                                className="forecast-option"
+                                data-priority={filter.orderMode === 'pre_order'}
+                              >
+                                <p className="forecast-label">
+                                  {t("Đặt trước ngay")}
+                                </p>
+                                <p className="forecast-time">
+                                  {formatVnClock(pre.readyAtUtcSec)}
+                                </p>
+                                <p className="forecast-detail">
+                                  {pre.leaveInSec <= 0
+                                    ? t("Xuất phát ngay")
+                                    : t(
+                                        `Xuất phát sau ${formatDuration(pre.leaveInSec, t)} (${formatVnClock(pre.leaveAtUtcSec)})`,
+                                        `Leave in ${formatDuration(pre.leaveInSec, t)} (${formatVnClock(pre.leaveAtUtcSec)})`,
+                                      )}
+                                </p>
+                                <p className="forecast-detail forecast-caption">
+                                  {pre.leaveInSec > 0
+                                    ? t("Chờ nếu đi đúng giờ: 0 phút")
+                                    : t("Chờ quầy: 0 phút")}
+                                </p>
+                              </div>
+
+                              {/* Walk-in block */}
+                              <div
+                                className="forecast-option"
+                                data-priority={filter.orderMode === 'walk_in'}
+                              >
+                                <p className="forecast-label">
+                                  {t("Gọi tại quán")}
+                                </p>
+                                <p className="forecast-time">
+                                  {formatVnClock(walkIn.readyAtUtcSec)}
+                                </p>
+                                <p className="forecast-detail tabular-nums">
+                                  {t('Đi bộ', 'Walk')} {formatDurationCompact(hit.timing.walkSec, t)} ·{' '}
+                                  {t('Chờ tại quầy', 'Counter wait')} {formatDurationCompact(walkIn.waitAtStoreSec, t)}
+                                </p>
+                                <p className="forecast-detail forecast-caption">
+                                  {t("Tổng:", "Total:")} {formatDuration(walkIn.totalSec, t)}
+                                </p>
+                              </div>
+                            </div>
+
+                            {/* Comparison reason */}
+                            {hit.comparisonReason && (
+                              <p className="store-reason">
+                                {hit.comparisonReason}
                               </p>
                             )}
-                          </div>
 
-                          {/* Side-by-side comparison */}
-                          <div className="mt-2.5 grid grid-cols-2 gap-2">
-                            {/* Pre-order block */}
-                            <div
-                              className={`min-w-0 rounded-xl border p-2 ${
-                                filter.orderMode === 'pre_order'
-                                  ? 'border-emerald-400 bg-emerald-50/90 ring-1 ring-emerald-200'
-                                  : 'border-emerald-200 bg-emerald-50/50'
-                              }`}
-                            >
-                              <p className="text-[11px] font-bold text-emerald-900">
-                                Đặt trước ngay
-                              </p>
-                              <p className="mt-0.5 text-lg font-bold leading-tight tabular-nums text-emerald-950">
-                                {formatVnClock(pre.readyAtUtcSec)}
-                              </p>
-                              <p className="mt-0.5 text-[11px] leading-snug text-emerald-900">
-                                {pre.leaveInSec <= 0
-                                  ? 'Xuất phát ngay'
-                                  : `Xuất phát sau ${formatDuration(pre.leaveInSec)} (${formatVnClock(pre.leaveAtUtcSec)})`}
-                              </p>
-                              <p className="mt-1 text-[11px] font-semibold text-emerald-800 tabular-nums">
-                                {pre.leaveInSec > 0
-                                  ? 'Chờ nếu đi đúng giờ: 0 phút'
-                                  : 'Chờ quầy: 0 phút'}
-                              </p>
-                            </div>
+                            {/* Class deadline badge */}
+                            {deadline.enabled && deadlineByStore.has(hit.store.store) && (() => {
+                              const dl = deadlineByStore.get(hit.store.store)!
+                              return (
+                                <div
+                                  data-testid={`deadline-badge-${hit.store.store}`}
+                                  className="deadline-verdicts"
+                                >
+                                  <span
+                                    className="deadline-verdict"
+                                  >
+                                    {t("Đặt trước")}: {dl.preOrder.label}
+                                  </span>
+                                  <span
+                                    className="deadline-verdict"
+                                  >
+                                    {t("Gọi tại quán")}: {dl.walkIn.label}
+                                  </span>
+                                </div>
+                              )
+                            })()}
 
-                            {/* Walk-in block */}
-                            <div
-                              className={`min-w-0 rounded-xl border p-2 ${
-                                filter.orderMode === 'walk_in'
-                                  ? 'border-red-300 bg-slate-50 ring-1 ring-red-100'
-                                  : 'border-slate-200 bg-slate-50/80'
-                              }`}
-                            >
-                              <p className="text-[11px] font-bold text-slate-800">
-                                Đến quán mới gọi
-                              </p>
-                              <p className="mt-0.5 text-lg font-bold leading-tight tabular-nums text-slate-900">
-                                {formatVnClock(walkIn.readyAtUtcSec)}
-                              </p>
-                              {hit.timing.source === 'demo_snapshot' ? (
-                                <p className="mt-0.5 text-[11px] leading-snug text-slate-700 tabular-nums">
-                                  Đi {formatDurationCompact(hit.timing.walkSec)} + chờ{' '}
-                                  {formatDurationCompact(walkIn.waitAtStoreSec)} + làm{' '}
-                                  {formatDurationCompact(walkIn.serviceSec)}
-                                </p>
-                              ) : (
-                                <p className="mt-0.5 text-[11px] leading-snug text-slate-700 tabular-nums">
-                                  Đi {formatDurationCompact(hit.timing.walkSec)} + tại quầy{' '}
-                                  {formatDurationCompact(walkIn.atCounterSec)}
-                                </p>
-                              )}
-                              <p className="mt-1 text-[11px] font-medium text-slate-600 tabular-nums">
-                                Tổng: {formatDuration(walkIn.totalSec)}
-                              </p>
-                            </div>
-                          </div>
-
-                          {/* Comparison reason */}
-                          {hit.comparisonReason && (
-                            <p className="mt-2 rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-medium text-slate-800">
-                              {hit.comparisonReason}
-                            </p>
-                          )}
-
-                          {/* Class deadline badge */}
-                          {deadline.enabled && deadlineByStore.has(hit.store.store) && (() => {
-                            const dl = deadlineByStore.get(hit.store.store)!
-                            return (
-                              <div
-                                data-testid={`deadline-badge-${hit.store.store}`}
-                                className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums"
+                            {/* Bottom row: 10m trend + route/details CTAs */}
+                            <div className="store-footer">
+                              <span
+                                className="store-trend"
                               >
-                                <span
-                                  className={`rounded-full border px-2 py-0.5 font-semibold ${
-                                    dl.preOrder.onTime === true
-                                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                                      : dl.preOrder.onTime === false
-                                        ? 'border-rose-200 bg-rose-50 text-rose-800'
-                                        : 'border-slate-200 bg-slate-100 text-slate-700'
-                                  }`}
+                                <span aria-hidden="true">{trendInfo.icon}</span>
+                                <span>{hit.trend10m.label}</span>
+                              </span>
+                              <div className="store-actions">
+                                <button
+                                  type="button"
+                                  onClick={() => handleShowRouteOnMap(hit.store.store)}
+                                  className="ui-button ui-button-secondary"
                                 >
-                                  Đặt trước: {dl.preOrder.label}
-                                </span>
-                                <span
-                                  className={`rounded-full border px-2 py-0.5 font-semibold ${
-                                    dl.walkIn.onTime === true
-                                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                                      : dl.walkIn.onTime === false
-                                        ? 'border-rose-200 bg-rose-50 text-rose-800'
-                                        : 'border-slate-200 bg-slate-100 text-slate-700'
-                                  }`}
+                                  {t("Bản đồ")}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openStoreDetails(hit.store.store)}
+                                  className="ui-button ui-button-secondary"
                                 >
-                                  Đến quán: {dl.walkIn.label}
-                                </span>
+                                  {t("Chi tiết & thực đơn")}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ui-button ui-button-primary store-order-action"
+                                  onClick={() => setOrdering({ store: hit.store, item: hit.item })}
+                                >
+                                  {t('Đặt trước')}
+                                </button>
                               </div>
-                            )
-                          })()}
-
-                          {/* Bottom row: 10m trend + route/details CTAs */}
-                          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-                            <span
-                              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${trendInfo.className}`}
-                            >
-                              <span aria-hidden="true">{trendInfo.icon}</span>
-                              <span>{hit.trend10m.label}</span>
-                            </span>
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => handleShowRouteOnMap(hit.store.store)}
-                                className="rounded-lg bg-red-700 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-red-800 active:bg-red-900"
-                              >
-                                Xem đường đi
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => openStoreDetails(hit.store.store, 'list')}
-                                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 transition hover:border-slate-400 hover:bg-slate-50 active:bg-slate-100"
-                              >
-                                Chi tiết &amp; thực đơn
-                              </button>
                             </div>
-                          </div>
-                        </article>
-                      )
-                    })}
-                  </div>
-                ) : (
-                  <section
-                    data-testid="empty-state"
-                    className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs"
-                  >
-                    <h2 className="text-base font-bold text-slate-900">
-                      {outsideHoursLive
-                        ? 'Hiện đang ngoài khung giờ phục vụ (07:00–18:00)'
-                        : 'Không có quán nào khớp bộ lọc hiện tại'}
-                    </h2>
-                    <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-slate-700">
-                      {result.emptyReasons.map((reason, idx) => (
-                        <li key={`${reason.code}-${idx}`}>{reason.message}</li>
-                      ))}
-                    </ul>
-
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      {filter.maxVnd !== null && (
-                        <button
-                          type="button"
-                          onClick={() => setFilter((prev) => ({ ...prev, maxVnd: null }))}
-                          className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
-                        >
-                          Bỏ giới hạn ngân sách
-                        </button>
-                      )}
-                      {filter.maxVnd !== null && filter.maxVnd < 35000 && (
-                        <button
-                          type="button"
-                          onClick={() => setFilter((prev) => ({ ...prev, maxVnd: 35000 }))}
-                          className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
-                        >
-                          Nới ngân sách lên 35.000đ
-                        </button>
-                      )}
-                      {filter.query.trim() !== '' && (
-                        <button
-                          type="button"
-                          onClick={() => setFilter((prev) => ({ ...prev, query: '' }))}
-                          className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
-                        >
-                          Xóa từ khóa tìm kiếm
-                        </button>
-                      )}
-                      {filter.category !== null && (
-                        <button
-                          type="button"
-                          onClick={() => setFilter((prev) => ({ ...prev, category: null }))}
-                          className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
-                        >
-                          Hiện tất cả loại món
-                        </button>
-                      )}
-                      {filter.maxDistanceM !== null && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setFilter((prev) => ({ ...prev, maxDistanceM: null }))
-                          }
-                          className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
-                        >
-                          Bỏ giới hạn khoảng cách
-                        </button>
-                      )}
-                      {filter.maxWaitSec !== null && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setFilter((prev) => ({ ...prev, maxWaitSec: null }))
-                          }
-                          className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
-                        >
-                          Bỏ giới hạn thời gian chờ
-                        </button>
-                      )}
-                    </div>
-                  </section>
-                )}
-
-                {/* Unavailable stores distinguishing sold_out vs closed vs over_budget etc. */}
-                {viewMode === 'list' && result.unavailable.length > 0 && (
-                  <section
-                    data-testid="unavailable-section"
-                    aria-label="Các quán tạm chưa khả dụng"
-                    className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs"
-                  >
-                    <h2 className="text-xs font-bold uppercase tracking-wide text-slate-600">
-                      Chưa khả dụng ({result.unavailable.length})
-                    </h2>
-                    <ul className="mt-2 divide-y divide-slate-100">
-                      {result.unavailable.map((u) => {
-                        const meta = UNAVAILABLE_META[u.reason]
-                        return (
-                          <li
-                            key={u.store}
-                            className="flex flex-wrap items-start justify-between gap-2 py-2 first:pt-0 last:pb-0"
-                          >
-                            <div className="min-w-0 flex-1">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="text-sm font-semibold text-slate-800">
-                                  {u.name}
-                                </span>
-                                <span
-                                  className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${meta.className}`}
-                                >
-                                  {meta.badge}
-                                </span>
-                              </div>
-                              {u.detail && (
-                                <p className="mt-0.5 text-xs text-slate-600">{u.detail}</p>
-                              )}
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => openStoreDetails(u.store)}
-                              className="shrink-0 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-                            >
-                              Xem quán
-                            </button>
-                          </li>
+                          </article>
                         )
                       })}
-                    </ul>
-                  </section>
-                )}
+                    </div>
+                  ) : !outsideHours ? (
+                    <section
+                      data-testid="empty-state"
+                      className="surface-panel"
+                    >
+                      <h3 className="text-base font-bold text-slate-900">
+                        {t("Không có quán nào khớp bộ lọc hiện tại")}
+                      </h3>
+                      <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-slate-700">
+                        {result.emptyReasons.map((reason, idx) => (
+                          <li key={`${reason.code}-${idx}`}>{reason.message}</li>
+                        ))}
+                      </ul>
+
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        {filter.maxVnd !== null && (
+                          <button
+                            type="button"
+                            onClick={() => setFilter((prev) => ({ ...prev, maxVnd: null }))}
+                            className="ui-button ui-button-secondary"
+                          >
+                            {t("Bỏ giới hạn ngân sách")}
+                          </button>
+                        )}
+                        {filter.maxVnd !== null && filter.maxVnd < 35000 && (
+                          <button
+                            type="button"
+                            onClick={() => setFilter((prev) => ({ ...prev, maxVnd: 35000 }))}
+                            className="ui-button ui-button-secondary"
+                          >
+                            {t("Nới ngân sách lên 35.000đ")}
+                          </button>
+                        )}
+                        {filter.query.trim() !== '' && (
+                          <button
+                            type="button"
+                            onClick={() => setFilter((prev) => ({ ...prev, query: '' }))}
+                            className="ui-button ui-button-secondary"
+                          >
+                            {t("Xóa từ khóa tìm kiếm")}
+                          </button>
+                        )}
+                        {filter.category !== null && (
+                          <button
+                            type="button"
+                            onClick={() => setFilter((prev) => ({ ...prev, category: null }))}
+                            className="ui-button ui-button-secondary"
+                          >
+                            {t("Hiện tất cả loại món")}
+                          </button>
+                        )}
+                        {filter.maxDistanceM !== null && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFilter((prev) => ({ ...prev, maxDistanceM: null }))
+                            }
+                            className="ui-button ui-button-secondary"
+                          >
+                            {t("Bỏ giới hạn khoảng cách")}
+                          </button>
+                        )}
+                        {filter.maxWaitSec !== null && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFilter((prev) => ({ ...prev, maxWaitSec: null }))
+                            }
+                            className="ui-button ui-button-secondary"
+                          >
+                            {t("Bỏ giới hạn thời gian chờ")}
+                          </button>
+                        )}
+                      </div>
+                    </section>
+                  ) : null}
+
+                  {/* Unavailable stores distinguishing sold_out vs closed vs over_budget etc. */}
+                  {result.unavailable.length > 0 && (
+                    <section
+                      data-testid="unavailable-section"
+                      aria-label={t("Các quán tạm chưa khả dụng")}
+                      className="surface-panel"
+                    >
+                      <h3 className="text-sm font-bold">
+                        {outsideHours
+                          ? t('Địa điểm quanh Bách khoa', 'Places near Bách khoa')
+                          : t("Chưa khả dụng", "Unavailable")} ({result.unavailable.length})
+                      </h3>
+                      <ul className="mt-2 divide-y divide-slate-100">
+                        {result.unavailable.map((u) => {
+                          const meta = UNAVAILABLE_META[u.reason]
+                          return (
+                            <li
+                              key={u.store}
+                              className="flex flex-wrap items-start justify-between gap-2 py-2 first:pt-0 last:pb-0"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-sm font-semibold text-slate-800">
+                                    {u.name}
+                                  </span>
+                                  {!outsideHours && (
+                                    <span className="store-status">
+                                      {u.reason === 'outside_hours' ? t('Ngoài giờ dự báo', 'Outside forecast hours') : t(meta.badge)}
+                                    </span>
+                                  )}
+                                </div>
+                                {u.address && <p className="store-distance">{u.address}</p>}
+                                {!outsideHours && u.detail && (
+                                  <p className="mt-0.5 text-xs text-slate-600">{u.detail}</p>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => openStoreDetails(u.store)}
+                                className="ui-button ui-button-secondary"
+                              >
+                                {t("Xem quán")}
+                              </button>
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    </section>
+                  )}
+                </div>
               </div>
             )}
           </>
         )}
       </main>
 
-      <footer className="mx-auto max-w-4xl px-3 pb-6 pt-2 text-center text-[11px] text-slate-500 sm:px-5">
-        <p>
-          Dữ liệu 10 quán &amp; 100.000 đơn hàng là giả lập ·{' '}
-          {data?.meta.map_attribution ?? '© OpenStreetMap contributors'}
-        </p>
-        {waitTable && (
-          <p className="mt-0.5 tabular-nums">
-            Mô hình dự báo trực tiếp: sai số trung bình tập kiểm tra ~
-            {Math.round(waitTable.metrics.test_mae_s)} giây ({waitTable.metrics.test_within_180s_pct}%
-            đơn lệch ≤ 3 phút).
-          </p>
-        )}
-      </footer>
+      {!selectedStore && data && result && (
+        <button
+          type="button"
+          className="map-launcher"
+          aria-label={t('Mở bản đồ tất cả quán', 'Open map of all places')}
+          title={t('Bản đồ')}
+          aria-haspopup="dialog"
+          onClick={() => {
+            setMapStoreId(null)
+            setMapAccess('all')
+          }}
+        >
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="m15.5 8.5-2 5-5 2 2-5 5-2Z" />
+          </svg>
+        </button>
+      )}
+
+      {ordering && (
+        <PreorderDialog
+          store={ordering.store}
+          items={menuByStore.get(ordering.store.store) ?? [ordering.item]}
+          initialItem={ordering.item}
+          onClose={() => setOrdering(null)}
+        />
+      )}
+
+      {mapAccess && data && mapResult && (
+        <MapDialog query={filter.query} onSearch={handleMapSearch} onClose={() => setMapAccess(null)}>
+          <MapView
+            data={data}
+            nodesById={nodesById}
+            origin={filter.origin}
+            originLabel={t(originDisplayLabel)}
+            result={mapResult}
+            activityByStore={activityByStore}
+            selectedStoreId={mapStoreId}
+            deadlineByStore={deadlineByStore}
+            nextClassLabel={t(nextClassDisplayLabel)}
+            onSelectStore={setMapStoreId}
+            onOpenDetails={(storeId) => openStoreDetails(storeId, mapAccess)}
+          />
+        </MapDialog>
+      )}
     </div>
   )
 }

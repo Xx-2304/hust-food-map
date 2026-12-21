@@ -11,6 +11,7 @@ test-results/
 
 # Large generated / replay datasets
 data/*.sqlite3
+data/*.sqlite3-*
 data/*.csv
 data/replay/
 

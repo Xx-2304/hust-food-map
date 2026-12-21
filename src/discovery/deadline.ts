@@ -1,3 +1,4 @@
+import { vietnamese, type Translate } from '../translations'
 import { formatDuration } from './format'
 import type { DualTiming, Walk } from './types'
 
@@ -50,6 +51,7 @@ function evaluateMode(
   eatSec: number,
   back: Walk | null,
   bufferSec: number,
+  t: Translate,
 ): ModeDeadline {
   const trip = roundTripSec(totalSec, eatSec, back, bufferSec)
   if (trip === null) {
@@ -57,7 +59,7 @@ function evaluateMode(
       roundTripSec: null,
       slackSec: null,
       onTime: null,
-      label: 'Chưa xác định được đường về lớp',
+      label: t("Chưa xác định được đường về lớp"),
     }
   }
   const slackSec = Math.round(availableSec - trip)
@@ -66,14 +68,14 @@ function evaluateMode(
       roundTripSec: trip,
       slackSec,
       onTime: true,
-      label: slackSec === 0 ? 'Kịp vừa khít' : `Kịp (dư ${formatDuration(slackSec)})`,
+      label: slackSec === 0 ? t("Kịp vừa khít") : t(`Kịp (dư ${formatDuration(slackSec, t)})`, `On time (${formatDuration(slackSec, t)} to spare)`),
     }
   }
   return {
     roundTripSec: trip,
     slackSec,
     onTime: false,
-    label: `Trễ ${formatDuration(Math.abs(slackSec))}`,
+    label: t(`Trễ ${formatDuration(Math.abs(slackSec), t)}`, `Late by ${formatDuration(Math.abs(slackSec), t)}`),
   }
 }
 
@@ -83,12 +85,13 @@ export function evaluateDeadline(
   eatSec: number,
   back: Walk | null,
   bufferSec: number,
+  t: Translate = vietnamese,
 ): DeadlineResult {
   const safeAvailable = Math.max(0, Math.round(availableSec))
   const safeEat = Math.max(0, Math.round(eatSec))
   const safeBuffer = Math.max(0, Math.round(bufferSec))
-  const walkIn = evaluateMode(timing.walkIn.totalSec, safeAvailable, safeEat, back, safeBuffer)
-  const preOrder = evaluateMode(timing.preOrder.totalSec, safeAvailable, safeEat, back, safeBuffer)
+  const walkIn = evaluateMode(timing.walkIn.totalSec, safeAvailable, safeEat, back, safeBuffer, t)
+  const preOrder = evaluateMode(timing.preOrder.totalSec, safeAvailable, safeEat, back, safeBuffer, t)
 
   return {
     availableSec: safeAvailable,

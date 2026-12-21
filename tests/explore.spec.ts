@@ -2,148 +2,131 @@ import { expect, test } from '@playwright/test'
 
 test.use({ viewport: { width: 360, height: 800 } })
 
-test.describe('Explore student discovery UI', () => {
-  test('shows disclaimer, handles default mode and operating hours, and renders 10 stores cleanly at 360px', async ({ page }) => {
-    await page.goto('/')
+test.beforeEach(async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-21T12:15:00Z')) // 19:15 in Vietnam.
+})
 
-    await expect(
-      page.getByText('Dữ liệu quán & dự báo là giả lập · Bản đồ nền OpenStreetMap'),
-    ).toBeVisible()
+test('shows places and wait estimates in the evening', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByText('19:15 · Giờ Việt Nam')).toBeVisible()
+  const cards = page.locator('[data-testid^="store-card-"]')
+  await expect(cards).toHaveCount(20)
+  await expect(cards.first()).toContainText('Đặt trước ngay')
+  await expect(cards.first()).toContainText('Gọi tại quán')
+  const activity = cards.first().getByRole('definition').first()
+  await expect(activity).toHaveText(/^[0-9]+$/)
+  await expect(cards.first()).toContainText('Đang đợi')
+  await expect(cards.first()).toContainText('Chờ hiện tại')
+  await expect(page.getByText(/100\.000 đơn hàng|sai số trung bình|ca trưa 11:30/)).toHaveCount(0)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360)
+})
 
-    // Wait until either the live operating-hours banner or store cards finish loading.
-    const tryLunchBtn = page
-      .getByRole('status')
-      .getByRole('button', { name: 'Xem thử ca trưa 11:30' })
-    const cards = page.locator('[data-testid^="store-card-"]')
-    await expect(tryLunchBtn.or(cards.first())).toBeVisible()
+test('searches real shop names and addresses and preserves filters after details', async ({ page }) => {
+  await page.goto('/')
+  const search = page.getByRole('searchbox', { name: 'Tìm món hoặc quán' })
+  const budget = page.getByLabel('Ngân sách (nghìn đồng)', { exact: true })
+  await search.fill('46 tran dai nghia')
+  const cards = page.locator('[data-testid^="store-card-"]')
+  await expect(cards).toHaveCount(1)
+  await expect(cards.first()).toContainText('46 Trần Đại Nghĩa')
+  await budget.fill('60')
+  await cards.first().getByRole('button', { name: 'Chi tiết & thực đơn' }).click()
+  await expect(page.getByRole('heading', { name: 'Kombo', exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: '46 Trần Đại Nghĩa' })).toHaveAttribute(
+    'href', 'https://www.openstreetmap.org/way/708550660',
+  )
+  await expect(page.getByRole('heading', { name: 'Thực đơn', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Quay lại danh sách' }).click()
+  await expect(search).toHaveValue('46 tran dai nghia')
+  await expect(budget).toHaveValue('60')
+})
 
-    if (await tryLunchBtn.isVisible()) {
-      await expect(page.getByText('Ngoài giờ phục vụ (07:00–18:00 giờ Việt Nam)')).toBeVisible()
-      await tryLunchBtn.click()
-    }
+test('shows no matches and allows relaxing a budget constraint', async ({ page }) => {
+  await page.goto('/')
+  const budget = page.getByLabel('Ngân sách (nghìn đồng)', { exact: true })
+  await budget.fill('1')
+  await expect(page.getByTestId('empty-state')).toBeVisible()
+  await expect(budget).toHaveValue('1')
+  await page.getByRole('button', { name: 'Nới ngân sách lên 35.000đ' }).click()
+  await expect(budget).toHaveValue('35')
+  await budget.fill('1')
+  await page.getByRole('button', { name: 'Bỏ giới hạn ngân sách' }).click()
+  await expect(page.locator('[data-testid^="store-card-"]')).toHaveCount(20)
+})
 
-    await expect(cards).toHaveCount(10)
+test('has a settings gear and remembers the selected language after reload', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByRole('img', { name: 'HUST' })).toBeVisible()
+  await expect(page.locator('html')).toHaveAttribute('lang', 'vi')
+  const settings = page.getByRole('button', { name: 'Cài đặt' })
+  await expect(settings.locator('svg')).toBeVisible()
+  await settings.click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByLabel('Ngôn ngữ')).toHaveValue('vi')
+  await dialog.getByLabel('Ngôn ngữ').selectOption('en')
+  await dialog.getByRole('button', { name: 'Done' }).click()
+  await expect(page.getByRole('searchbox', { name: 'Search for a dish or place' })).toBeVisible()
 
-    // Ensure no horizontal overflow on 360px mobile viewport
-    const overflow = await page.evaluate(
-      () => document.documentElement.scrollWidth > window.innerWidth,
-    )
-    expect(overflow).toBe(false)
+  const card = page.getByTestId('store-card-osm-way-708550660')
+  await card.getByRole('button', { name: 'Pre-order', exact: true }).click()
+  await expect(dialog.getByText('Total', { exact: true })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Pay by QR' }).click()
+  await expect(dialog.getByRole('img', { name: 'QR code', exact: true })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Confirm order' })).toBeVisible()
+  await expect(dialog.getByText(/simulated|YouTube|demo/i)).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+
+  await page.reload()
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en')
+  await page.getByRole('button', { name: 'Settings' }).click()
+  await dialog.getByLabel('Language').selectOption('vi')
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await expect(page.getByRole('searchbox', { name: 'Tìm món hoặc quán' })).toBeVisible()
+})
+
+test('submits only after confirmation and keeps the receipt in local order history', async ({ page }) => {
+  let submissions = 0
+  let orderId = ''
+  await page.route('**/api/preorders', async (route) => {
+    const order = route.request().postDataJSON()
+    expect(order).toMatchObject({ store: 'osm-way-708550660', quantity: 2, note: 'Ít cay' })
+    expect(order.id).toMatch(/^[a-f0-9]{32}$/)
+    orderId = order.id.toUpperCase()
+    submissions += 1
+    await route.fulfill({ status: 201, json: {
+      id: order.id, storeName: 'Kombo', itemName: 'Cơm gà', quantity: order.quantity, note: order.note,
+      totalVnd: 80000, orderedAtMs: Date.parse('2026-12-21T12:15:00Z'), readyAtMs: Date.parse('2026-12-21T12:20:00Z'),
+    } })
   })
+  await page.goto('/')
+  const card = page.getByTestId('store-card-osm-way-708550660')
+  const history = page.getByRole('button', { name: 'Đơn đã đặt' })
+  await history.click()
+  await expect(page.getByRole('dialog')).toContainText('Chưa có đơn nào')
+  await page.getByRole('button', { name: 'Xong' }).click()
+  await card.getByRole('button', { name: 'Đặt trước', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByText('Tổng cộng')).toBeVisible()
+  await dialog.getByLabel('Số phần').selectOption('2')
+  await dialog.getByLabel('Ghi chú (không bắt buộc)').fill('Ít cay')
+  await dialog.getByRole('button', { name: 'Thanh toán bằng QR' }).click()
+  await expect(dialog.getByRole('heading', { name: 'Xác nhận đơn' })).toBeVisible()
+  await expect(dialog.getByRole('img', { name: 'Mã QR', exact: true })).toBeVisible()
+  await expect(dialog.getByText(/mô phỏng|YouTube|demo/i)).toHaveCount(0)
+  expect(submissions).toBe(0)
+  await dialog.getByRole('button', { name: 'Xác nhận đơn' }).click()
+  await expect(dialog.getByRole('heading', { name: 'Đặt trước thành công' })).toBeVisible()
+  await expect(dialog.getByRole('heading', { name: 'Phiếu đặt món' })).toBeVisible()
+  await expect(dialog).toContainText('19:20')
+  await expect(dialog).toContainText(orderId)
+  await expect(dialog).toContainText('Ít cay')
+  expect(submissions).toBe(1)
 
-  test('compares pre-order vs walk-in, reranks in rush, enforces mandatory fee, and preserves filters after details', async ({ page }) => {
-    await page.goto('/')
-
-    // Switch to demo quiet 11:30
-    await page.getByTestId('scenario-quiet').click()
-    await page.getByTestId('time-0').click()
-
-    // Search "com ga" and set budget 35.000
-    const searchInput = page.getByLabel('Tìm món hoặc quán')
-    await searchInput.fill('com ga')
-    const budgetInput = page.getByLabel('Ngân sách tối đa (VND)')
-    await budgetInput.fill('35000')
-
-    const cards = page.locator('[data-testid^="store-card-"]')
-    await expect(cards).toHaveCount(3)
-
-    // First hit in quiet is Cơm Sân Trường (A)
-    await expect(cards.nth(0)).toContainText('Cơm Sân Trường')
-    await expect(cards.nth(0)).toContainText('Đặt trước')
-    await expect(cards.nth(0)).toContainText('Đến quán mới gọi')
-    await expect(cards.nth(0)).toContainText('10 phút tới')
-
-    // Switch to rush (11:30): Cơm Nhà Bếp Nhỏ (F) jumps to #1 above B and A
-    await page.getByTestId('scenario-rush').click()
-    await expect(cards.nth(0)).toContainText('Cơm Nhà Bếp Nhỏ')
-    await expect(cards.nth(1)).toContainText('Bếp Góc Phố')
-    await expect(cards.nth(2)).toContainText('Cơm Sân Trường')
-    await expect(cards.nth(0)).toContainText('Cơm Sân Trường')
-    await expect(cards.nth(0)).toContainText('xa hơn')
-
-    // Cơm Sân Trường displays wait time (using unambiguous 's' for seconds) and pre-order departure hint
-    await expect(cards.nth(0)).toContainText('Đi 4p21s + chờ 0s + làm 2p30s')
-    await expect(cards.nth(0)).toContainText('Chờ quầy: 0 phút')
-    const storeACard = page.getByTestId('store-card-A')
-    await expect(storeACard).toContainText('Đi 1p08s + chờ 13p52s + làm 3p')
-    await expect(storeACard).toContainText('Xuất phát sau')
-    await expect(storeACard).toContainText('Chờ nếu đi đúng giờ: 0 phút')
-    await expect(storeACard).not.toContainText('Chờ quầy: 0 phút')
-
-    // Switch timestamp to 11:45: queue clears and Cơm Sân Trường returns to #1
-    await page.getByTestId('time-900').click()
-    await expect(cards.nth(0)).toContainText('Cơm Sân Trường')
-
-    // Switch back to quiet 11:30 and reduce budget to 30.000
-    await page.getByTestId('scenario-quiet').click()
-    await page.getByTestId('time-0').click()
-    await budgetInput.fill('30000')
-
-    await expect(cards).toHaveCount(1)
-    await expect(cards.nth(0)).toContainText('Cơm Nhà Bếp Nhỏ')
-    await expect(cards.nth(0)).toContainText('29.000đ')
-
-    const unavailable = page.getByTestId('unavailable-section')
-    await expect(unavailable).toContainText('Cơm Sân Trường')
-    await expect(unavailable).toContainText('Vượt ngân sách')
-    await expect(unavailable).toContainText('phụ phí bắt buộc')
-    await expect(unavailable).toContainText('5.000')
-    await expect(unavailable).toContainText('33.000đ')
-
-    // Open StoreDetails for Cơm Nhà Bếp Nhỏ (hit)
-    await cards.nth(0).getByRole('button', { name: /Chi tiết/ }).click()
-    const main = page.locator('main')
-    await expect(main.getByRole('heading', { name: 'Cơm Nhà Bếp Nhỏ' })).toBeVisible()
-    await expect(main.getByText('07:00–18:00')).toBeVisible()
-    await expect(main.getByText('Đặt trước ngay', { exact: true })).toBeVisible()
-    await expect(main.getByText('Đến quán mới gọi', { exact: true })).toBeVisible()
-    await expect(main.getByText(/10 phút tới/)).toBeVisible()
-
-    // Click "Xem đường đi" and confirm route preview renders
-    await page.getByRole('button', { name: 'Xem đường đi' }).click()
-    await expect(page.getByTestId('route-preview')).toBeVisible()
-
-    // Return to list: search input & origin must remain preserved
-    await page.getByRole('button', { name: /Quay lại/ }).click()
-    await expect(searchInput).toHaveValue('com ga')
-    await expect(page.getByLabel('Điểm xuất phát')).toHaveValue('D3')
-    await expect(budgetInput).toHaveValue('30000')
-  })
-
-  test('distinguishes sold_out item from closed store and provides manual relax buttons when empty', async ({ page }) => {
-    await page.goto('/')
-
-    await page.getByTestId('scenario-sold').click()
-    await page.getByTestId('time-0').click()
-
-    const searchInput = page.getByLabel('Tìm món hoặc quán')
-    await searchInput.fill('com ga')
-    await page.getByLabel('Ngân sách tối đa (VND)').fill('35000')
-
-    const unavailable = page.getByTestId('unavailable-section')
-    await expect(page.locator('[data-testid^="store-card-"]')).toHaveCount(2)
-    await expect(unavailable).toContainText('Cơm Sân Trường')
-    await expect(unavailable).toContainText('Hết món')
-
-    // Clearing query in sold shows all 10 stores open (store A still sells 3 other items)
-    await searchInput.fill('')
-    await page.getByLabel('Ngân sách tối đa (VND)').fill('')
-    await expect(page.locator('[data-testid^="store-card-"]')).toHaveCount(10)
-
-    // In closed scenario, store A is closed across its entire menu
-    await page.getByTestId('scenario-closed').click()
-    await expect(page.locator('[data-testid^="store-card-"]')).toHaveCount(9)
-    await expect(unavailable).toContainText('Cơm Sân Trường')
-    await expect(unavailable).toContainText('Tạm đóng')
-
-    // Empty state with overly tight budget shows explanation and manual relax button (no auto-clear)
-    await searchInput.fill('com ga')
-    await page.getByLabel('Ngân sách tối đa (VND)').fill('20000')
-    await expect(page.locator('[data-testid^="store-card-"]')).toHaveCount(0)
-    await expect(page.getByTestId('empty-state')).toBeVisible()
-    await expect(page.getByLabel('Ngân sách tối đa (VND)')).toHaveValue('20000')
-
-    await page.getByRole('button', { name: 'Bỏ giới hạn ngân sách' }).click()
-    await expect(page.locator('[data-testid^="store-card-"]')).toHaveCount(2)
-  })
+  await page.reload()
+  await history.click()
+  await expect(dialog.getByRole('heading', { name: 'Lịch sử đặt món' })).toBeVisible()
+  await dialog.getByText('Kombo · Cơm gà', { exact: true }).click()
+  await expect(dialog.getByText(orderId, { exact: true })).toBeVisible()
+  await expect(dialog.getByText('Ít cay', { exact: true })).toBeVisible()
 })

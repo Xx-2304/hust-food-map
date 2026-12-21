@@ -1,4 +1,6 @@
 import { toVietnamTime } from './predict'
+
+export { formatVnd, formatDuration, formatDurationCompact } from './formatValues'
 import type {
   CampusNode,
   LoadLevel,
@@ -8,28 +10,6 @@ import type {
 } from './types'
 
 const VN_OFFSET_MS = 7 * 3600 * 1000
-
-export interface ScenarioOption {
-  run: string
-  label: string
-  description: string
-}
-
-export const SCENARIO_OPTIONS: ScenarioOption[] = [
-  { run: 'quiet', label: 'Vắng', description: 'Giờ vắng, các quán ít chờ' },
-  { run: 'rush', label: 'Đông', description: 'Cơm Sân Trường đông khách lúc 11:30' },
-  { run: 'group_rush', label: 'Đặt nhóm', description: 'Đơn nhóm làm tăng tải bếp' },
-  { run: 'sold', label: 'Hết món', description: 'Cơm gà (A1) tạm hết, quán A vẫn mở' },
-  { run: 'closed', label: 'Đóng cửa', description: 'Cơm Sân Trường (A) tạm đóng' },
-  { run: 'lunch', label: 'Giờ trưa', description: 'Nhịp phục vụ biến động giờ trưa' },
-]
-
-export const DEMO_TIMESTAMPS = [
-  { asOfSec: 0, label: '11:30' },
-  { asOfSec: 300, label: '11:35' },
-  { asOfSec: 600, label: '11:40' },
-  { asOfSec: 900, label: '11:45' },
-] as const
 
 export const BUDGET_PRESETS = [
   { value: null, label: 'Tất cả' },
@@ -55,28 +35,6 @@ export const WAIT_OPTIONS = [
   { value: '300', label: 'Tối đa 5 phút' },
   { value: '600', label: 'Tối đa 10 phút' },
 ] as const
-
-export function formatVnd(amount: number): string {
-  return `${Math.round(amount).toLocaleString('vi-VN')}đ`
-}
-
-export function formatDuration(seconds: number): string {
-  const safe = Math.max(0, Math.round(seconds))
-  const mins = Math.floor(safe / 60)
-  const secs = safe % 60
-  if (mins === 0) return `${secs} giây`
-  if (secs === 0) return `${mins} phút`
-  return `${mins} phút ${secs} giây`
-}
-
-export function formatDurationCompact(seconds: number): string {
-  const safe = Math.max(0, Math.round(seconds))
-  const mins = Math.floor(safe / 60)
-  const secs = safe % 60
-  if (mins === 0) return `${secs}s`
-  if (secs === 0) return `${mins}p`
-  return `${mins}p${String(secs).padStart(2, '0')}s`
-}
 
 export function formatVnClock(utcSec: number): string {
   const vn = new Date(utcSec * 1000 + VN_OFFSET_MS)
@@ -107,78 +65,62 @@ export function getOriginLabel(node: CampusNode): string {
   return shortMap[node.node] ?? node.label
 }
 
-export const LOAD_META: Record<LoadLevel, { label: string; className: string }> = {
+export const LOAD_META: Record<LoadLevel, { label: string }> = {
   low: {
     label: 'Thoáng',
-    className: 'bg-emerald-50 text-emerald-800 border-emerald-200',
   },
   medium: {
     label: 'Vừa phải',
-    className: 'bg-amber-50 text-amber-800 border-amber-200',
   },
   high: {
     label: 'Đông',
-    className: 'bg-rose-50 text-rose-800 border-rose-200',
   },
   closed: {
     label: 'Đóng cửa',
-    className: 'bg-zinc-100 text-zinc-600 border-zinc-200',
   },
 }
 
-export const TREND_META: Record<TrendDirection, { icon: string; className: string }> = {
+export const TREND_META: Record<TrendDirection, { icon: string }> = {
   rising: {
     icon: '↗',
-    className: 'bg-rose-50 text-rose-800 border-rose-200',
   },
   easing: {
     icon: '↘',
-    className: 'bg-emerald-50 text-emerald-800 border-emerald-200',
   },
   steady: {
     icon: '→',
-    className: 'bg-slate-100 text-slate-700 border-slate-200',
   },
   closed: {
     icon: '•',
-    className: 'bg-zinc-100 text-zinc-600 border-zinc-200',
   },
 }
 
 export const UNAVAILABLE_META: Record<
   UnavailableReason,
-  { badge: string; className: string }
+  { badge: string }
 > = {
   sold_out: {
     badge: 'Hết món',
-    className: 'bg-amber-50 text-amber-800 border-amber-200',
   },
   closed: {
     badge: 'Tạm đóng',
-    className: 'bg-zinc-100 text-zinc-700 border-zinc-300',
   },
   outside_hours: {
     badge: 'Ngoài giờ',
-    className: 'bg-slate-100 text-slate-700 border-slate-300',
   },
   over_budget: {
     badge: 'Vượt ngân sách',
-    className: 'bg-rose-50 text-rose-800 border-rose-200',
   },
   too_far: {
     badge: 'Quá xa',
-    className: 'bg-sky-50 text-sky-800 border-sky-200',
   },
   too_long: {
     badge: 'Chờ quá lâu',
-    className: 'bg-orange-50 text-orange-800 border-orange-200',
   },
   no_route: {
     badge: 'Không có đường',
-    className: 'bg-zinc-100 text-zinc-700 border-zinc-300',
   },
   missing_snapshot: {
-    badge: 'Thiếu dữ liệu',
-    className: 'bg-zinc-100 text-zinc-700 border-zinc-300',
+    badge: 'Chưa có thời gian chờ',
   },
 }

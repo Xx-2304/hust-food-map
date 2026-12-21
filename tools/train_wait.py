@@ -316,7 +316,8 @@ def train_and_export(csv_path: Path, out_path: Path) -> dict:
 def main() -> None:
     """Train the wait model on data/training-orders.csv and export public/data/wait.json."""
     csv_path = ROOT / "data" / "training-orders.csv"
-    out_path = ROOT / "public" / "data" / "wait.json"
+    out_path = ROOT / "data" / "replay" / "wait.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     train_and_export(csv_path, out_path)
 
 
