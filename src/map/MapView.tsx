@@ -78,33 +78,17 @@ function makeOriginMarkerElement(label: string): HTMLButtonElement {
   return btn
 }
 
-function makeStoreMarkerElement(params: {
-  storeId: string
-  storeName: string
-  dotColor: string
-  statusText: string
-  isHit: boolean
-  isSelected: boolean
-  walkMeters: number | null
-  onClick: () => void
-}): HTMLButtonElement {
-  const { storeId, storeName, dotColor, statusText, isHit, isSelected, walkMeters, onClick } = params
+interface StoreMarkerEntry {
+  marker: L.Marker
+  btn: HTMLButtonElement
+  dot: HTMLSpanElement
+  status: HTMLSpanElement
+}
+
+function createStoreMarkerEntry(storeId: string, onClick: () => void): StoreMarkerEntry {
   const btn = document.createElement('button')
   btn.type = 'button'
   btn.dataset.testid = `map-store-marker-${storeId}`
-  btn.setAttribute('aria-pressed', String(isSelected))
-  btn.setAttribute(
-    'aria-label',
-    `${storeName} (${statusText})${walkMeters !== null ? ` – cách ${walkMeters} m` : ''}`,
-  )
-
-  const borderColor = isSelected ? '#b91c1c' : isHit ? dotColor : '#94a3b8'
-  const bg = isSelected ? '#fef2f2' : '#ffffff'
-  const shadow = isSelected
-    ? '0 0 0 3px rgba(185,28,28,0.28), 0 3px 8px rgba(15,23,42,0.28)'
-    : '0 1px 4px rgba(15,23,42,0.22)'
-  const opacity = isHit || isSelected ? '1' : '0.82'
-
   btn.style.cssText = [
     'display:inline-flex',
     'align-items:center',
@@ -112,28 +96,24 @@ function makeStoreMarkerElement(params: {
     'transform:translate(-50%,-50%)',
     'white-space:nowrap',
     'border-radius:9999px',
-    `border:${isSelected ? '2.5px' : '1.5px'} solid ${borderColor}`,
-    `background:${bg}`,
     'color:#0f172a',
     'padding:3px 7px',
     'font-size:10px',
     'font-weight:700',
     'line-height:1.15',
-    `box-shadow:${shadow}`,
-    `opacity:${opacity}`,
     'cursor:pointer',
   ].join(';')
 
   const dot = document.createElement('span')
   dot.setAttribute('aria-hidden', 'true')
-  dot.style.cssText = `display:inline-block;width:7px;height:7px;border-radius:9999px;flex-shrink:0;background:${dotColor};`
+  dot.style.cssText =
+    'display:inline-block;width:7px;height:7px;border-radius:9999px;flex-shrink:0;'
 
   const code = document.createElement('span')
   code.textContent = storeId
 
   const status = document.createElement('span')
-  status.textContent = statusText
-  status.style.cssText = `font-weight:600;color:${isHit ? '#334155' : '#64748b'};font-size:9px;`
+  status.style.cssText = 'font-weight:600;font-size:9px;'
 
   btn.append(dot, code, status)
   L.DomEvent.disableClickPropagation(btn)
@@ -141,7 +121,50 @@ function makeStoreMarkerElement(params: {
     ev.stopPropagation()
     onClick()
   })
-  return btn
+
+  const icon = L.divIcon({
+    className: 'hust-map-pin',
+    html: btn,
+    iconSize: [0, 0],
+    iconAnchor: [0, 0],
+  })
+
+  const marker = L.marker(HUST_CENTER, { icon, keyboard: false })
+  return { marker, btn, dot, status }
+}
+
+function applyStoreMarkerState(
+  entry: StoreMarkerEntry,
+  params: {
+    storeName: string
+    dotColor: string
+    statusText: string
+    isHit: boolean
+    isSelected: boolean
+    walkMeters: number | null
+  },
+): void {
+  const { storeName, dotColor, statusText, isHit, isSelected, walkMeters } = params
+  const { marker, btn, dot, status } = entry
+
+  btn.setAttribute('aria-pressed', String(isSelected))
+  btn.setAttribute(
+    'aria-label',
+    `${storeName} (${statusText})${walkMeters !== null ? ` – cách ${walkMeters} m` : ''}`,
+  )
+
+  const borderColor = isSelected ? '#b91c1c' : isHit ? dotColor : '#94a3b8'
+  btn.style.border = `${isSelected ? '2.5px' : '1.5px'} solid ${borderColor}`
+  btn.style.background = isSelected ? '#fef2f2' : '#ffffff'
+  btn.style.boxShadow = isSelected
+    ? '0 0 0 3px rgba(185,28,28,0.28), 0 3px 8px rgba(15,23,42,0.28)'
+    : '0 1px 4px rgba(15,23,42,0.22)'
+  btn.style.opacity = isHit || isSelected ? '1' : '0.82'
+
+  dot.style.background = dotColor
+  status.textContent = statusText
+  status.style.color = isHit ? '#334155' : '#64748b'
+  marker.setZIndexOffset(isSelected ? 1000 : isHit ? 500 : 100)
 }
 
 export function MapView({
@@ -161,6 +184,7 @@ export function MapView({
   const mapRef = useRef<L.Map | null>(null)
   const routeLayerRef = useRef<L.LayerGroup | null>(null)
   const storesLayerRef = useRef<L.LayerGroup | null>(null)
+  const storeMarkersRef = useRef<Map<string, StoreMarkerEntry>>(new Map())
   const originLayerRef = useRef<L.LayerGroup | null>(null)
   const onSelectStoreRef = useRef(onSelectStore)
 
@@ -200,6 +224,8 @@ export function MapView({
     return route(data.paths, origin, selectedStore.node)
   }, [data.paths, origin, selectedStore, selectedHit, selectedUnavailable])
 
+  const selectedRouteKey = selectedWalk ? selectedWalk.nodes.join('->') : ''
+
   // Initialize Leaflet map once and tear it down cleanly on unmount (StrictMode safe).
   useEffect(() => {
     const container = containerRef.current
@@ -235,6 +261,7 @@ export function MapView({
       mapRef.current = null
       routeLayerRef.current = null
       storesLayerRef.current = null
+      storeMarkersRef.current.clear()
       originLayerRef.current = null
     }
   }, [])
@@ -261,15 +288,17 @@ export function MapView({
     }).addTo(layer)
   }, [nodesById, origin, originLabel])
 
-  // Render all 10 simulated store markers at their exact WGS84 coordinates (using store.node).
+  // Keep all 10 store markers mounted and update style/ARIA in place so keyboard focus persists.
   useEffect(() => {
     const layer = storesLayerRef.current
     if (!layer) return
-    layer.clearLayers()
+    const markerMap = storeMarkersRef.current
+    const activeIds = new Set<string>()
 
     for (const store of data.stores) {
       const storeNode = nodesById.get(store.node)
       if (!storeNode) continue
+      activeIds.add(store.store)
 
       const hit = hitByStore.get(store.store)
       const unavailable = unavailableByStore.get(store.store)
@@ -294,41 +323,45 @@ export function MapView({
         walkMeters = unavailable.walk?.meters ?? null
       }
 
-      const icon = L.divIcon({
-        className: 'hust-map-pin',
-        html: makeStoreMarkerElement({
-          storeId: store.store,
-          storeName: store.name,
-          dotColor,
-          statusText,
-          isHit: Boolean(hit),
-          isSelected,
-          walkMeters,
-          onClick: () => onSelectStoreRef.current(store.store),
-        }),
-        iconSize: [0, 0],
-        iconAnchor: [0, 0],
-      })
+      let entry = markerMap.get(store.store)
+      if (!entry) {
+        entry = createStoreMarkerEntry(store.store, () => onSelectStoreRef.current(store.store))
+        entry.marker.setLatLng([storeNode.lat, storeNode.lng])
+        entry.marker.addTo(layer)
+        markerMap.set(store.store, entry)
+      } else {
+        entry.marker.setLatLng([storeNode.lat, storeNode.lng])
+      }
 
-      L.marker([storeNode.lat, storeNode.lng], {
-        icon,
-        keyboard: false,
-        zIndexOffset: isSelected ? 1000 : hit ? 500 : 100,
-      }).addTo(layer)
+      applyStoreMarkerState(entry, {
+        storeName: store.name,
+        dotColor,
+        statusText,
+        isHit: Boolean(hit),
+        isSelected,
+        walkMeters,
+      })
+    }
+
+    for (const [id, entry] of markerMap.entries()) {
+      if (!activeIds.has(id)) {
+        layer.removeLayer(entry.marker)
+        markerMap.delete(id)
+      }
     }
   }, [data.stores, nodesById, hitByStore, unavailableByStore, selectedStoreId])
 
-  // Draw walking polyline along Walk.nodes and fit bounds cleanly.
+  // Draw walking polyline along Walk.nodes and fit bounds only when the actual route path changes.
   useEffect(() => {
     const map = mapRef.current
     const layer = routeLayerRef.current
     if (!map || !layer) return
     layer.clearLayers()
 
-    if (!selectedWalk) return
+    if (!selectedRouteKey) return
 
     const coords: L.LatLngTuple[] = []
-    for (const nodeId of selectedWalk.nodes) {
+    for (const nodeId of selectedRouteKey.split('->')) {
       const node = nodesById.get(nodeId)
       if (node) coords.push([node.lat, node.lng])
     }
@@ -356,7 +389,7 @@ export function MapView({
     } else if (coords.length === 1) {
       map.setView(coords[0], 17)
     }
-  }, [nodesById, selectedWalk])
+  }, [nodesById, selectedRouteKey])
 
   return (
     <section

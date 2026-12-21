@@ -65,6 +65,115 @@ test.describe('OpenStreetMap Leaflet view, GPS fallback, and class deadline', ()
     await expect(page.locator('.leaflet-overlay-pane path').first()).toBeVisible()
   })
 
+  test('preserves marker keyboard focus on Enter/Space and does not snap viewport back on filter updates', async ({
+    page,
+  }) => {
+    await page.route('https://tile.openstreetmap.org/**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'image/png',
+        body: TINY_PNG,
+      })
+    })
+
+    await page.goto('/')
+    await page.getByTestId('scenario-quiet').click()
+    await page.getByTestId('time-0').click()
+    await page.getByTestId('view-map').click()
+
+    const markerA = page.getByTestId('map-store-marker-A')
+    const markerJ = page.getByTestId('map-store-marker-J')
+    const originMarker = page.getByTestId('map-origin-marker')
+
+    // Activating markers via keyboard Enter and Space must keep focus on the same button
+    await markerA.focus()
+    await page.keyboard.press('Enter')
+    await expect(markerA).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByTestId('route-preview')).toContainText('Cơm Sân Trường')
+    await expect(markerA).toBeFocused()
+
+    await markerJ.focus()
+    await page.keyboard.press('Space')
+    await expect(markerJ).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByTestId('route-preview')).toContainText('Bếp Chay Lá Non')
+    await expect(markerJ).toBeFocused()
+
+    // Select store A, wait for fitBounds animation/layout, then zoom out twice and verify unrelated updates do not reset zoom
+    await markerA.click()
+    await expect(page.getByTestId('route-preview')).toContainText('82 m')
+
+    const measureGap = async () => {
+      const aBox = await markerA.boundingBox()
+      const oBox = await originMarker.boundingBox()
+      if (!aBox || !oBox) throw new Error('Markers missing bounding box')
+      const dx = aBox.x + aBox.width / 2 - (oBox.x + oBox.width / 2)
+      const dy = aBox.y + aBox.height / 2 - (oBox.y + oBox.height / 2)
+      return Math.hypot(dx, dy)
+    }
+
+    const gapBeforeZoomOut = await measureGap()
+    const zoomOutBtn = page.locator('.leaflet-control-zoom-out')
+    await zoomOutBtn.click()
+    await page.waitForTimeout(350)
+    await zoomOutBtn.click()
+    await page.waitForTimeout(350)
+    const gapAfterZoomOut = await measureGap()
+    expect(gapAfterZoomOut).toBeLessThan(gapBeforeZoomOut * 0.6)
+
+    // Unrelated search and scenario changes recompute rank() with new Walk references
+    await page.getByLabel('Tìm món hoặc quán').fill('com ga')
+    await page.getByTestId('scenario-rush').click()
+    await page.waitForTimeout(250)
+    const gapAfterFilterUpdate = await measureGap()
+    expect(Math.abs(gapAfterFilterUpdate - gapAfterZoomOut)).toBeLessThan(2)
+  })
+
+  test('ignores stale in-flight GPS callback after manual origin selection', async ({ page }) => {
+    await page.addInitScript(() => {
+      ;(window as unknown as { __pendingGpsOk?: PositionCallback }).__pendingGpsOk = undefined
+      Object.defineProperty(navigator, 'geolocation', {
+        configurable: true,
+        value: {
+          getCurrentPosition: (ok: PositionCallback) => {
+            ;(window as unknown as { __pendingGpsOk?: PositionCallback }).__pendingGpsOk = ok
+          },
+        },
+      })
+    })
+
+    await page.goto('/')
+    await page.getByTestId('scenario-quiet').click()
+    await page.getByTestId('use-gps-btn').click()
+    await expect(page.getByTestId('use-gps-btn')).toBeDisabled()
+
+    // User manually picks C1 while GPS lookup is still pending
+    const originSelect = page.getByLabel('Điểm xuất phát')
+    await originSelect.selectOption('C1')
+    await expect(originSelect).toHaveValue('C1')
+    await expect(page.getByTestId('use-gps-btn')).toBeEnabled()
+
+    // Stale GPS resolves near LIBRARY (21.00444, 105.84414) — must NOT overwrite C1
+    await page.evaluate(() => {
+      const ok = (window as unknown as { __pendingGpsOk?: PositionCallback }).__pendingGpsOk
+      ok?.({
+        coords: {
+          latitude: 21.00444,
+          longitude: 105.84414,
+          accuracy: 10,
+          altitude: null,
+          altitudeAccuracy: null,
+          heading: null,
+          speed: null,
+        },
+        timestamp: Date.now(),
+      } as GeolocationPosition)
+    })
+
+    await page.waitForTimeout(100)
+    await expect(originSelect).toHaveValue('C1')
+    await expect(page.getByTestId('gps-status')).toHaveCount(0)
+  })
+
   test('handles GPS permission denial and outside-HUST fallback while keeping manual origin D3', async ({
     page,
     context,

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { MapView } from '../map/MapView'
 import { nearestOrigin, route } from '../map/route'
 import {
@@ -63,10 +63,17 @@ export function Explore() {
   const [viewMode, setViewMode] = useState<'list' | 'map'>('list')
   const [returnView, setReturnView] = useState<'list' | 'map'>('list')
   const [mapStoreId, setMapStoreId] = useState<string | null>(null)
+  const gpsReqIdRef = useRef(0)
   const [gpsStatus, setGpsStatus] = useState<{
     kind: 'idle' | 'loading' | 'ok' | 'error'
     message: string | null
   }>({ kind: 'idle', message: null })
+
+  useEffect(() => {
+    return () => {
+      gpsReqIdRef.current += 1
+    }
+  }, [])
   const [deadline, setDeadline] = useState<DeadlineConfig>({
     enabled: false,
     nextClass: 'D3',
@@ -261,9 +268,11 @@ export function Explore() {
       })
       return
     }
+    const reqId = ++gpsReqIdRef.current
     setGpsStatus({ kind: 'loading', message: 'Đang xác định vị trí GPS…' })
     navigator.geolocation.getCurrentPosition(
       (pos) => {
+        if (reqId !== gpsReqIdRef.current) return
         const matched = nearestOrigin(data.nodes, pos.coords.latitude, pos.coords.longitude, 1500)
         if (matched === null) {
           setGpsStatus({
@@ -272,7 +281,7 @@ export function Explore() {
           })
           return
         }
-        const matchedNode = nodesById.get(matched)
+        const matchedNode = data.nodes.find((n) => n.node === matched)
         setFilter((prev) => ({ ...prev, origin: matched }))
         setGpsStatus({
           kind: 'ok',
@@ -280,6 +289,7 @@ export function Explore() {
         })
       },
       (err) => {
+        if (reqId !== gpsReqIdRef.current) return
         const msg =
           err.code === 1
             ? 'Bạn đã từ chối quyền GPS — hãy chọn điểm xuất phát thủ công.'
@@ -499,6 +509,7 @@ export function Explore() {
                           aria-label="Điểm xuất phát"
                           value={filter.origin}
                           onChange={(e) => {
+                            gpsReqIdRef.current += 1
                             setFilter((prev) => ({ ...prev, origin: e.target.value }))
                             setGpsStatus({ kind: 'idle', message: null })
                           }}
