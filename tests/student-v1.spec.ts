@@ -96,6 +96,8 @@ for (const vp of VIEWPORTS) {
       await expect(cardA).toContainText('Đến quán mới gọi')
       await expect(cardA).toContainText('11:48')
       await expect(cardA).toContainText('Xuất phát sau 16 phút 42 giây (11:46)')
+      await expect(cardA).toContainText('Chờ nếu đi đúng giờ: 0 phút')
+      await expect(cardA).not.toContainText('Chờ quầy: 0 phút')
       await expect(cardA).toContainText('Đi 1p08s + chờ 13p52s + làm 3p')
       await expect(cardA).toContainText('10 phút tới:')
 
@@ -118,6 +120,7 @@ for (const vp of VIEWPORTS) {
       await expect(cardA).toContainText('11:52')
       await expect(cardA).toContainText('Tổng: 22 phút')
       await expect(cardA).toContainText('Xuất phát sau 20 phút 42 giây (11:50)')
+      await expect(cardA).toContainText('Chờ nếu đi đúng giờ: 0 phút')
 
       const trendTextGroup = (
         await cardA.locator('span', { hasText: /10 phút tới:/ }).last().innerText()

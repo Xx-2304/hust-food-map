@@ -3,9 +3,9 @@ import { MapView } from '../map/MapView'
 import { nearestOrigin, route } from '../map/route'
 import {
   evaluateDeadline,
-  type DeadlineConfig,
   type DeadlineResult,
 } from './deadline'
+import { predictTrend10m } from './predict'
 import {
   BUDGET_PRESETS,
   DEMO_TIMESTAMPS,
@@ -52,6 +52,14 @@ function createInitialFilter(): Filter {
   }
 }
 
+function parseDeadlineInt(raw: string, min: number): number | null {
+  const trimmed = raw.trim()
+  if (trimmed === '') return null
+  const parsed = Number(trimmed)
+  if (!Number.isFinite(parsed) || parsed < min) return null
+  return Math.round(parsed)
+}
+
 export function Explore() {
   const [data, setData] = useState<DiscoveryDataset | null>(null)
   const [waitTable, setWaitTable] = useState<WaitTable | null>(null)
@@ -74,12 +82,18 @@ export function Explore() {
       gpsReqIdRef.current += 1
     }
   }, [])
-  const [deadline, setDeadline] = useState<DeadlineConfig>({
+  const [deadline, setDeadline] = useState<{ enabled: boolean; nextClass: string }>({
     enabled: false,
     nextClass: 'D3',
-    availableMin: 20,
-    eatMin: 10,
-    bufferMin: 2,
+  })
+  const [deadlineDraft, setDeadlineDraft] = useState<{
+    availableMin: string
+    eatMin: string
+    bufferMin: string
+  }>({
+    availableMin: '20',
+    eatMin: '10',
+    bufferMin: '2',
   })
 
   useEffect(() => {
@@ -201,6 +215,49 @@ export function Explore() {
     return result.unavailable.find((u) => u.store === selectedStoreId) ?? null
   }, [result, selectedStoreId])
 
+  const selectedFallback = useMemo(() => {
+    if (!data || !waitTable || !selectedStore || selectedHit || selectedUnavailable) {
+      return null
+    }
+    const runInfo = data.runs.find((r) => r.run === filter.run)
+    const runStartUtc = runInfo ? runInfo.start_utc : Math.floor(filter.now.getTime() / 1000)
+    const asOfUtcSec =
+      filter.mode === 'demo'
+        ? runStartUtc + filter.asOfSec
+        : Math.floor(filter.now.getTime() / 1000)
+    const effectiveNow = filter.mode === 'demo' ? new Date(asOfUtcSec * 1000) : filter.now
+    const isDemoClosed =
+      filter.mode === 'demo' &&
+      data.conditions.some(
+        (c) => c.run === filter.run && c.store === selectedStore.store && c.is_open === 0,
+      )
+    const isClosed = isDemoClosed || (filter.mode === 'live' && outsideHoursLive)
+    const walk = route(data.paths, filter.origin, selectedStore.node)
+    const trend10m = isDemoClosed
+      ? ({ direction: 'closed', deltaSec: 0, label: 'Quán tạm đóng' } as const)
+      : isClosed
+        ? ({ direction: 'closed', deltaSec: 0, label: 'Sắp đóng cửa / Ngoài giờ bán' } as const)
+        : predictTrend10m(waitTable, selectedStore.store, effectiveNow)
+
+    return {
+      walk,
+      trend10m,
+      filteredOut: !isClosed,
+    }
+  }, [
+    data,
+    waitTable,
+    selectedStore,
+    selectedHit,
+    selectedUnavailable,
+    filter.run,
+    filter.mode,
+    filter.asOfSec,
+    filter.now,
+    filter.origin,
+    outsideHoursLive,
+  ])
+
   const currentOriginNode = nodesById.get(filter.origin)
   const originDisplayLabel = currentOriginNode
     ? getOriginLabel(currentOriginNode)
@@ -211,18 +268,31 @@ export function Explore() {
     ? getOriginLabel(nextClassNode)
     : deadline.nextClass
 
+  const parsedAvailableMin = parseDeadlineInt(deadlineDraft.availableMin, 1)
+  const parsedEatMin = parseDeadlineInt(deadlineDraft.eatMin, 0) ?? 0
+  const parsedBufferMin = parseDeadlineInt(deadlineDraft.bufferMin, 0) ?? 0
+  const isDeadlineAvailableValid = parsedAvailableMin !== null
+
   const deadlineByStore = useMemo(() => {
     const map = new Map<string, DeadlineResult>()
-    if (!deadline.enabled || !data || !result) return map
-    const availableSec = Math.max(0, deadline.availableMin) * 60
-    const eatSec = Math.max(0, deadline.eatMin) * 60
-    const bufferSec = Math.max(0, deadline.bufferMin) * 60
+    if (!deadline.enabled || parsedAvailableMin === null || !data || !result) return map
+    const availableSec = parsedAvailableMin * 60
+    const eatSec = parsedEatMin * 60
+    const bufferSec = parsedBufferMin * 60
     for (const hit of result.hits) {
       const back = route(data.paths, hit.store.node, deadline.nextClass)
       map.set(hit.store.store, evaluateDeadline(hit.timing, availableSec, eatSec, back, bufferSec))
     }
     return map
-  }, [deadline, data, result])
+  }, [
+    deadline.enabled,
+    deadline.nextClass,
+    parsedAvailableMin,
+    parsedEatMin,
+    parsedBufferMin,
+    data,
+    result,
+  ])
 
   const selectedDeadline = selectedHit
     ? (deadlineByStore.get(selectedHit.store.store) ?? null)
@@ -360,6 +430,9 @@ export function Explore() {
               <StoreDetails
                 hit={selectedHit}
                 unavailable={selectedUnavailable}
+                filteredOut={selectedFallback?.filteredOut ?? false}
+                fallbackWalk={selectedFallback?.walk ?? null}
+                fallbackTrend10m={selectedFallback?.trend10m ?? null}
                 store={selectedStore}
                 menu={menuByStore.get(selectedStore.store) ?? []}
                 mode={filter.mode}
@@ -711,7 +784,9 @@ export function Explore() {
                       </button>
                       {deadline.enabled && (
                         <span className="text-[11px] text-slate-500 tabular-nums">
-                          Về {nextClassDisplayLabel} trong {deadline.availableMin}p
+                          {isDeadlineAvailableValid
+                            ? `Về ${nextClassDisplayLabel} trong ${parsedAvailableMin}p`
+                            : 'Nhập số phút còn lại hợp lệ (≥ 1 phút)'}
                         </span>
                       )}
                     </div>
@@ -742,42 +817,52 @@ export function Explore() {
                             Còn (phút)
                           </span>
                           <input
+                            id="deadline-available-min"
                             type="number"
                             inputMode="numeric"
                             min={1}
+                            step={1}
                             aria-label="Số phút còn lại"
-                            value={deadline.availableMin}
-                            onChange={(e) => {
-                              const n = Number(e.target.value)
-                              if (Number.isFinite(n)) {
-                                setDeadline((prev) => ({
-                                  ...prev,
-                                  availableMin: Math.max(0, Math.round(n)),
-                                }))
-                              }
-                            }}
-                            className="w-full rounded-xl border border-slate-300 bg-white px-2 py-1.5 text-xs tabular-nums text-slate-900"
+                            aria-invalid={!isDeadlineAvailableValid}
+                            value={deadlineDraft.availableMin}
+                            onChange={(e) =>
+                              setDeadlineDraft((prev) => ({
+                                ...prev,
+                                availableMin: e.target.value,
+                              }))
+                            }
+                            className={`w-full rounded-xl border bg-white px-2 py-1.5 text-xs tabular-nums text-slate-900 ${
+                              isDeadlineAvailableValid ? 'border-slate-300' : 'border-rose-400'
+                            }`}
                           />
+                          {!isDeadlineAvailableValid && (
+                            <span
+                              role="alert"
+                              data-testid="deadline-available-hint"
+                              className="mt-1 block text-[11px] font-medium text-rose-700"
+                            >
+                              Nhập ít nhất 1 phút
+                            </span>
+                          )}
                         </label>
                         <label className="block">
                           <span className="mb-1 block text-[11px] font-medium text-slate-600">
                             Ăn (phút)
                           </span>
                           <input
+                            id="deadline-eat-min"
                             type="number"
                             inputMode="numeric"
                             min={0}
+                            step={1}
                             aria-label="Thời gian ăn (phút)"
-                            value={deadline.eatMin}
-                            onChange={(e) => {
-                              const n = Number(e.target.value)
-                              if (Number.isFinite(n)) {
-                                setDeadline((prev) => ({
-                                  ...prev,
-                                  eatMin: Math.max(0, Math.round(n)),
-                                }))
-                              }
-                            }}
+                            value={deadlineDraft.eatMin}
+                            onChange={(e) =>
+                              setDeadlineDraft((prev) => ({
+                                ...prev,
+                                eatMin: e.target.value,
+                              }))
+                            }
                             className="w-full rounded-xl border border-slate-300 bg-white px-2 py-1.5 text-xs tabular-nums text-slate-900"
                           />
                         </label>
@@ -786,20 +871,19 @@ export function Explore() {
                             Dự phòng (phút)
                           </span>
                           <input
+                            id="deadline-buffer-min"
                             type="number"
                             inputMode="numeric"
                             min={0}
+                            step={1}
                             aria-label="Thời gian dự phòng (phút)"
-                            value={deadline.bufferMin}
-                            onChange={(e) => {
-                              const n = Number(e.target.value)
-                              if (Number.isFinite(n)) {
-                                setDeadline((prev) => ({
-                                  ...prev,
-                                  bufferMin: Math.max(0, Math.round(n)),
-                                }))
-                              }
-                            }}
+                            value={deadlineDraft.bufferMin}
+                            onChange={(e) =>
+                              setDeadlineDraft((prev) => ({
+                                ...prev,
+                                bufferMin: e.target.value,
+                              }))
+                            }
                             className="w-full rounded-xl border border-slate-300 bg-white px-2 py-1.5 text-xs tabular-nums text-slate-900"
                           />
                         </label>
@@ -944,7 +1028,9 @@ export function Explore() {
                     originLabel={originDisplayLabel}
                     result={result}
                     selectedStoreId={mapStoreId}
-                    deadlineByStore={deadline.enabled ? deadlineByStore : undefined}
+                    deadlineByStore={
+                      deadline.enabled && isDeadlineAvailableValid ? deadlineByStore : undefined
+                    }
                     nextClassLabel={nextClassDisplayLabel}
                     onSelectStore={setMapStoreId}
                     onOpenDetails={(storeId) => openStoreDetails(storeId, 'map')}
@@ -1027,7 +1113,9 @@ export function Explore() {
                                   : `Xuất phát sau ${formatDuration(pre.leaveInSec)} (${formatVnClock(pre.leaveAtUtcSec)})`}
                               </p>
                               <p className="mt-1 text-[11px] font-semibold text-emerald-800 tabular-nums">
-                                Chờ quầy: 0 phút
+                                {pre.leaveInSec > 0
+                                  ? 'Chờ nếu đi đúng giờ: 0 phút'
+                                  : 'Chờ quầy: 0 phút'}
                               </p>
                             </div>
 
@@ -1139,7 +1227,9 @@ export function Explore() {
                     className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs"
                   >
                     <h2 className="text-base font-bold text-slate-900">
-                      Không có quán nào khớp bộ lọc hiện tại
+                      {outsideHoursLive
+                        ? 'Hiện đang ngoài khung giờ phục vụ (07:00–18:00)'
+                        : 'Không có quán nào khớp bộ lọc hiện tại'}
                     </h2>
                     <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-slate-700">
                       {result.emptyReasons.map((reason, idx) => (

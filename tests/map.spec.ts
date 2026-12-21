@@ -265,4 +265,62 @@ test.describe('OpenStreetMap Leaflet view, GPS fallback, and class deadline', ()
     await expect(detailsDeadline).toContainText('19 phút 18 giây')
     await expect(detailsDeadline).toContainText('22 phút 36 giây')
   })
+
+  test('shows filtered-out open store details without closed badge and lets users clear/retype deadline minutes', async ({
+    page,
+  }) => {
+    await page.route('https://tile.openstreetmap.org/**', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'image/png',
+        body: TINY_PNG,
+      })
+    })
+
+    await page.goto('/')
+    await page.getByTestId('scenario-quiet').click()
+    await page.getByTestId('time-0').click()
+    await page.getByLabel('Tìm món hoặc quán').fill('com ga')
+    await expect(page.locator('[data-testid^="store-card-"]')).toHaveCount(3)
+
+    // Switch to Map view, click filtered-out open pin C (Quầy Bánh Mì), and open details
+    await page.getByTestId('view-map').click()
+    await page.getByTestId('map-store-marker-C').click()
+    await expect(page.getByTestId('route-preview')).toContainText('Quầy Bánh Mì')
+    await page.getByTestId('route-preview').getByRole('button', { name: 'Chi tiết & thực đơn' }).click()
+
+    const main = page.locator('main')
+    await expect(main.getByRole('heading', { name: 'Quầy Bánh Mì' })).toBeVisible()
+    await expect(main).not.toContainText('Đóng cửa')
+    await expect(main).toContainText('Ngoài lọc hiện tại')
+    await expect(main).toContainText('182 m')
+    await expect(main).toContainText('10 phút tới:')
+    await expect(page.getByTestId('filtered-out-note')).toContainText(
+      'Quán đang mở nhưng không khớp bộ lọc hiện tại (ví dụ từ khóa hoặc loại món).',
+    )
+
+    // Return to list and verify clearing #deadline-available-min does not snap to 0
+    await page.getByRole('button', { name: 'Quay lại bản đồ' }).click()
+    await page.getByTestId('view-list').click()
+    await page.getByTestId('deadline-toggle').click()
+
+    const availableInput = page.locator('#deadline-available-min')
+    await expect(page.getByTestId('deadline-badge-A')).toBeVisible()
+
+    await availableInput.fill('')
+    await expect(availableInput).toHaveValue('')
+    await expect(page.getByTestId('deadline-available-hint')).toHaveText('Nhập ít nhất 1 phút')
+    await expect(page.getByTestId('deadline-badge-A')).toHaveCount(0)
+
+    await availableInput.pressSequentially('25')
+    await expect(availableInput).toHaveValue('25')
+    await expect(page.getByTestId('deadline-available-hint')).toHaveCount(0)
+    await expect(page.getByTestId('deadline-badge-A')).toBeVisible()
+
+    // Also verify 0 triggers the inline hint and disables deadline verdicts
+    await availableInput.fill('0')
+    await expect(availableInput).toHaveValue('0')
+    await expect(page.getByTestId('deadline-available-hint')).toHaveText('Nhập ít nhất 1 phút')
+    await expect(page.getByTestId('deadline-badge-A')).toHaveCount(0)
+  })
 })

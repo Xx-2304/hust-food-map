@@ -13,12 +13,17 @@ import type {
   MenuItem,
   Store,
   StoreHit,
+  Trend10m,
   UnavailableStore,
+  Walk,
 } from './types'
 
 export interface StoreDetailsProps {
   hit: StoreHit | null
   unavailable?: UnavailableStore | null
+  filteredOut?: boolean
+  fallbackWalk?: Walk | null
+  fallbackTrend10m?: Trend10m | null
   store: Store
   menu: MenuItem[]
   mode: Filter['mode']
@@ -37,6 +42,9 @@ export interface StoreDetailsProps {
 export function StoreDetails({
   hit,
   unavailable = null,
+  filteredOut = false,
+  fallbackWalk = null,
+  fallbackTrend10m = null,
   store,
   menu,
   mode,
@@ -51,10 +59,16 @@ export function StoreDetails({
   onBack,
   onShowRoute,
 }: StoreDetailsProps) {
-  const walk = hit?.walk ?? unavailable?.walk ?? null
+  const walk = hit?.walk ?? unavailable?.walk ?? fallbackWalk
+  const isFilteredOutOpen = !hit && !unavailable && filteredOut
   const loadLevel = hit?.loadLevel ?? unavailable?.loadLevel ?? 'closed'
-  const trend10m = hit?.trend10m ?? unavailable?.trend10m ?? null
-  const loadInfo = LOAD_META[loadLevel]
+  const trend10m = hit?.trend10m ?? unavailable?.trend10m ?? fallbackTrend10m
+  const badgeInfo = isFilteredOutOpen
+    ? {
+        label: 'Ngoài lọc hiện tại',
+        className: 'bg-slate-100 text-slate-700 border-slate-300',
+      }
+    : LOAD_META[loadLevel]
   const trendInfo = trend10m ? TREND_META[trend10m.direction] : null
   const unavailableInfo = unavailable ? UNAVAILABLE_META[unavailable.reason] : null
 
@@ -78,9 +92,9 @@ export function StoreDetails({
             <h2 className="mt-0.5 text-xl font-bold text-slate-900">{store.name}</h2>
           </div>
           <span
-            className={`inline-flex shrink-0 items-center rounded-full border px-2.5 py-1 text-xs font-semibold ${loadInfo.className}`}
+            className={`inline-flex shrink-0 items-center rounded-full border px-2.5 py-1 text-xs font-semibold ${badgeInfo.className}`}
           >
-            {loadInfo.label}
+            {badgeInfo.label}
           </span>
         </div>
 
@@ -394,24 +408,41 @@ export function StoreDetails({
             </div>
           )}
         </section>
-      ) : (
-        unavailable && (
-          <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
-            <div className="flex flex-wrap items-center gap-2">
-              {unavailableInfo && (
-                <span
-                  className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-semibold ${unavailableInfo.className}`}
-                >
-                  {unavailableInfo.badge}
-                </span>
-              )}
-              <h3 className="text-sm font-semibold text-slate-900">{unavailable.label}</h3>
-            </div>
-            {unavailable.detail && (
-              <p className="mt-1.5 text-sm text-slate-600">{unavailable.detail}</p>
+      ) : unavailable ? (
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            {unavailableInfo && (
+              <span
+                className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-semibold ${unavailableInfo.className}`}
+              >
+                {unavailableInfo.badge}
+              </span>
             )}
-          </section>
-        )
+            <h3 className="text-sm font-semibold text-slate-900">{unavailable.label}</h3>
+          </div>
+          {unavailable.detail && (
+            <p className="mt-1.5 text-sm text-slate-600">{unavailable.detail}</p>
+          )}
+        </section>
+      ) : (
+        <section
+          data-testid="filtered-out-note"
+          className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex rounded-full border border-slate-300 bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-700">
+              {isFilteredOutOpen ? 'Ngoài lọc hiện tại' : 'Đóng cửa & ngoài lọc'}
+            </span>
+            <h3 className="text-sm font-semibold text-slate-900">
+              {isFilteredOutOpen ? 'Không khớp bộ lọc hiện tại' : 'Quán hiện không mở bán'}
+            </h3>
+          </div>
+          <p className="mt-1.5 text-sm text-slate-600">
+            {isFilteredOutOpen
+              ? 'Quán đang mở nhưng không khớp bộ lọc hiện tại (ví dụ từ khóa hoặc loại món).'
+              : 'Quán hiện đang tạm đóng hoặc ngoài giờ phục vụ và cũng không khớp bộ lọc hiện tại.'}
+          </p>
+        </section>
       )}
 
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
