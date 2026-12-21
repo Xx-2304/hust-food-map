@@ -1,0 +1,146 @@
+import { describe, expect, it } from 'vitest'
+import discoveryJson from '../../public/data/discovery.json'
+import waitJson from '../../public/data/wait.json'
+import { rank } from './rank'
+import type { DiscoveryDataset, Filter, OrderMode, WaitTable } from './types'
+
+const data = discoveryJson as unknown as DiscoveryDataset
+const waitTable = waitJson as unknown as WaitTable
+
+const BASE_FILTER: Filter = {
+  mode: 'demo',
+  run: 'quiet',
+  asOfSec: 0,
+  now: new Date('2026-12-21T04:30:00Z'), // 11:30 VN Monday
+  origin: 'D3',
+  query: 'com ga',
+  maxVnd: 35000,
+  category: null,
+  maxDistanceM: null,
+  maxWaitSec: null,
+  orderMode: 'walk_in',
+  sortBy: 'fastest',
+}
+
+function ids(
+  run: string,
+  maxVnd: number | null,
+  orderMode: OrderMode,
+  overrides: Partial<Filter> = {},
+): string[] {
+  return rank(data, waitTable, {
+    ...BASE_FILTER,
+    run,
+    maxVnd,
+    orderMode,
+    ...overrides,
+  }).hits.map((h) => h.store.store)
+}
+
+describe('rank', () => {
+  it('matches Vietnamese queries with or without diacritics identically', () => {
+    const plain = ids('quiet', 35000, 'walk_in', { query: 'com ga' })
+    const accented = ids('quiet', 35000, 'walk_in', { query: 'CƠM GÀ' })
+    expect(plain).toEqual(['A', 'F', 'B'])
+    expect(accented).toEqual(plain)
+  })
+
+  it('re-ranks stores during rush and recovers when queue clears at 11:45', () => {
+    const rushResult = rank(data, waitTable, { ...BASE_FILTER, run: 'rush' })
+    expect(rushResult.hits.map((h) => h.store.store)).toEqual(['F', 'B', 'A'])
+    expect(rushResult.hits[0].comparisonReason).toContain('Cơm Sân Trường')
+    expect(rushResult.hits[0].comparisonReason).toContain('xa hơn')
+
+    expect(ids('rush', 35000, 'walk_in', { asOfSec: 900 })).toEqual(['A', 'F', 'B'])
+  })
+
+  it('enforces mandatory fee in budget filtering and explains exclusions', () => {
+    const res30k = rank(data, waitTable, { ...BASE_FILTER, run: 'quiet', maxVnd: 30000 })
+    expect(res30k.hits.map((h) => h.store.store)).toEqual(['F'])
+    const overBudgetA = res30k.unavailable.find((u) => u.store === 'A')
+    expect(overBudgetA?.reason).toBe('over_budget')
+    expect(overBudgetA?.detail).toContain('phụ phí bắt buộc')
+
+    const res28k = rank(data, waitTable, { ...BASE_FILTER, run: 'quiet', maxVnd: 28000 })
+    expect(res28k.hits).toEqual([])
+    expect(res28k.emptyReasons.some((r) => r.code === 'mandatory_fee')).toBe(true)
+  })
+
+  it('distinguishes sold_out item from closed store', () => {
+    const resultSold = rank(data, waitTable, { ...BASE_FILTER, run: 'sold' })
+    expect(resultSold.hits.map((h) => h.store.store)).toEqual(['F', 'B'])
+    expect(resultSold.unavailable.find((u) => u.store === 'A')?.reason).toBe('sold_out')
+
+    // With empty query in sold run, store A stays open for its other 3 items
+    const soldAll = rank(data, waitTable, { ...BASE_FILTER, run: 'sold', query: '', maxVnd: null })
+    expect(soldAll.hits).toHaveLength(10)
+    expect(soldAll.hits.find((h) => h.store.store === 'A')?.item.item).not.toBe('A1')
+
+    const resultClosed = rank(data, waitTable, { ...BASE_FILTER, run: 'closed' })
+    expect(resultClosed.hits.map((h) => h.store.store)).toEqual(['F', 'B'])
+    const closedA = resultClosed.unavailable.find((u) => u.store === 'A')
+    expect(closedA?.reason).toBe('closed')
+    expect(closedA?.trend10m.direction).toBe('closed')
+    expect(closedA?.loadLevel).toBe('closed')
+  })
+
+  it('filters by maxDistanceM, maxWaitSec, sortBy, and handles disconnected graphs', () => {
+    const tooFar = rank(data, waitTable, { ...BASE_FILTER, maxDistanceM: 250 })
+    expect(tooFar.hits.map((h) => h.store.store)).toEqual(['A', 'B'])
+    expect(tooFar.unavailable.find((u) => u.store === 'F')?.reason).toBe('too_far')
+
+    const waitWalkIn = rank(data, waitTable, {
+      ...BASE_FILTER,
+      run: 'rush',
+      maxWaitSec: 300,
+      orderMode: 'walk_in',
+    })
+    expect(waitWalkIn.hits.map((h) => h.store.store)).toEqual(['F', 'B'])
+    expect(waitWalkIn.unavailable.find((u) => u.store === 'A')?.reason).toBe('too_long')
+
+    const waitPreOrder = rank(data, waitTable, {
+      ...BASE_FILTER,
+      run: 'rush',
+      maxWaitSec: 0,
+      orderMode: 'pre_order',
+    })
+    expect(waitPreOrder.hits.map((h) => h.store.store)).toHaveLength(3)
+
+    expect(ids('quiet', 35000, 'walk_in', { sortBy: 'cheapest' })).toEqual(['F', 'B', 'A'])
+    expect(ids('quiet', 35000, 'walk_in', { sortBy: 'nearest' })).toEqual(['A', 'B', 'F'])
+
+    const disconnected: DiscoveryDataset = { ...data, paths: [] }
+    const noRoute = rank(disconnected, waitTable, BASE_FILTER)
+    expect(noRoute.hits).toEqual([])
+    expect(noRoute.unavailable.find((u) => u.store === 'A')?.reason).toBe('no_route')
+  })
+
+  it('returns all 10 stores with dual timing and trend in live mode during open hours', () => {
+    const liveAll = rank(data, waitTable, {
+      ...BASE_FILTER,
+      mode: 'live',
+      query: '',
+      maxVnd: null,
+    })
+    expect(liveAll.hits).toHaveLength(10)
+    for (const hit of liveAll.hits) {
+      expect(hit.timing.source).toBe('live_ml')
+      expect(hit.timing.walkIn.totalSec).toBeGreaterThan(0)
+      expect(hit.timing.preOrder.totalSec).toBeGreaterThan(0)
+      expect(['rising', 'easing', 'steady', 'closed']).toContain(hit.trend10m.direction)
+      expect(['low', 'medium', 'high']).toContain(hit.loadLevel)
+    }
+
+    const liveClosed = rank(data, waitTable, {
+      ...BASE_FILTER,
+      mode: 'live',
+      query: '',
+      maxVnd: null,
+      now: new Date('2026-12-21T15:00:00Z'), // 22:00 VN
+    })
+    expect(liveClosed.hits).toEqual([])
+    expect(liveClosed.unavailable).toHaveLength(10)
+    expect(liveClosed.unavailable[0].reason).toBe('outside_hours')
+    expect(liveClosed.emptyReasons.some((r) => r.code === 'outside_hours')).toBe(true)
+  })
+})

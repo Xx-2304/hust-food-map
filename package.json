@@ -1,0 +1,39 @@
+{
+  "name": "hust-food-map",
+  "version": "1.0.0",
+  "private": true,
+  "description": "HUST Food Map V1 - 10 quán giả lập trên bản đồ OpenStreetMap với dự báo 2 chế độ và xu hướng 10 phút tới",
+  "directories": {
+    "doc": "docs",
+    "test": "tests"
+  },
+  "scripts": {
+    "dev": "vite",
+    "data": "py -3 -m tools.export",
+    "train": "py -3 -m tools.train_wait",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "build": "npm run data && tsc --noEmit && vite build"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "leaflet": "^1.9.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/leaflet": "^1.9.23",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5",
+    "vitest": "^5.1.2"
+  }
+}
