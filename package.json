@@ -9,10 +9,12 @@
   },
   "scripts": {
     "dev": "vite",
+    "start": "node server/start.mjs",
     "data": "python3 -m tools.current_model --catalog-only",
     "train": "python3 -m tools.current_model",
     "test": "vitest run",
     "test:e2e": "playwright test",
+    "test:server": "node --test server/*.test.mjs",
     "build": "tsc --noEmit && vite build"
   },
   "keywords": [],

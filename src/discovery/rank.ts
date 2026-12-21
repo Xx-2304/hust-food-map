@@ -18,6 +18,7 @@ import type {
   LoadLevel,
   MenuItem,
   OrderMode,
+  PreordersByStore,
   RankResult,
   StoreHit,
   StoreSnapshot,
@@ -179,6 +180,7 @@ export function rank(
   waitTable: WaitTable,
   filter: Filter,
   t: Translate = vietnamese,
+  preorders?: PreordersByStore,
 ): RankResult {
   const normalizedQuery = normalizeVi(filter.query)
   const normalizedCategory =
@@ -224,37 +226,49 @@ export function rank(
   }
 
   const hits: StoreHit[] = []
+  const matchPriorityByStore = new Map<string, number>()
   const unavailable: UnavailableStore[] = []
   const feeExclusions: FeeExclusion[] = []
 
   for (const store of data.stores) {
     const storeItems = menuByStore.get(store.store) ?? []
-    const storeNameNorm = normalizeVi(store.name)
-    const matchingItems = storeItems.filter((item) => {
-      if (normalizedCategory && normalizeVi(item.category) !== normalizedCategory) {
-        return false
-      }
-      if (!normalizedQuery) return true
-      return (
-        normalizeVi(item.name).includes(normalizedQuery) ||
+    const categoryItems = normalizedCategory
+      ? storeItems.filter((item) => normalizeVi(item.category) === normalizedCategory)
+      : storeItems
+    let matchingItems = categoryItems
+    let matchPriority = 0
+    if (normalizedQuery) {
+      const dishes = categoryItems.filter((item) => normalizeVi(item.name).includes(normalizedQuery))
+      const categories = categoryItems.filter((item) =>
         normalizeVi(item.category).includes(normalizedQuery) ||
-        normalizeVi(t(item.category)).includes(normalizedQuery) ||
-        storeNameNorm.includes(normalizedQuery) ||
-        normalizeVi(store.address ?? '').includes(normalizedQuery)
+        normalizeVi(t(item.category)).includes(normalizedQuery),
       )
-    })
+      if (dishes.length) {
+        matchingItems = dishes
+      } else if (categories.length) {
+        matchingItems = categories
+        matchPriority = 1
+      } else {
+        const matchesVenue = normalizeVi(store.name).includes(normalizedQuery) ||
+          normalizeVi(store.address ?? '').includes(normalizedQuery)
+        matchingItems = matchesVenue ? categoryItems : []
+        matchPriority = 2
+      }
+    }
 
     if (matchingItems.length === 0) {
       continue
     }
 
+    const orders = preorders?.get(store.store)
+    const load = orders?.length ? { orders, lanes: store.lanes } : undefined
     const walk = route(data.paths, filter.origin, store.node)
     const isDemoClosed = filter.mode === 'demo' && openByStore.get(store.store) === false
     const snapshot = filter.mode === 'demo' ? (snapshotByStore.get(store.store) ?? null) : null
-    const liveLoadSec = filter.mode === 'live' ? getStoreLoadSec(waitTable, store.store, trendNow) : null
+    const liveLoadSec = filter.mode === 'live' ? getStoreLoadSec(waitTable, store.store, trendNow, load) : null
     const baseTrend: Trend10m = isDemoClosed
       ? { direction: 'closed', deltaSec: 0, label: t("Quán tạm đóng") }
-      : predictTrend10m(waitTable, store.store, trendNow, t)
+      : predictTrend10m(waitTable, store.store, trendNow, t, load)
 
     const meanBaseServiceSec =
       storeItems.reduce((sum, item) => sum + item.service_s, 0) / storeItems.length
@@ -392,7 +406,7 @@ export function rank(
               asOfUtcSec,
               data.meta.final_handoff_s,
             )
-          : predictLiveTiming(waitTable, filter.now, walk.walkSec, item.item, item.service_s, store.store)
+          : predictLiveTiming(waitTable, filter.now, walk.walkSec, item.item, item.service_s, store.store, load)
 
       if (timing) {
         timedCandidates.push({
@@ -449,6 +463,7 @@ export function rank(
         ? classifyDemoLoad(snapshot)
         : forecastLoad(best.timing.walkIn.waitAtStoreSec)
 
+    matchPriorityByStore.set(store.store, matchPriority)
     hits.push({
       store,
       item: best.item,
@@ -462,7 +477,10 @@ export function rank(
     })
   }
 
+  const priority = (hit: StoreHit) => matchPriorityByStore.get(hit.store.store) ?? 0
   hits.sort((a, b) => {
+    const relevance = priority(a) - priority(b)
+    if (relevance) return relevance
     const timeA = modeTotalSec(a.timing, filter.orderMode)
     const timeB = modeTotalSec(b.timing, filter.orderMode)
     if (filter.sortBy === 'cheapest') {
@@ -497,6 +515,7 @@ export function rank(
         .slice(i + 1)
         .filter(
           (other) =>
+            priority(other) === priority(hit) &&
             other.walk.meters < hit.walk.meters &&
             modeTotalSec(other.timing, filter.orderMode) > hitTime,
         )

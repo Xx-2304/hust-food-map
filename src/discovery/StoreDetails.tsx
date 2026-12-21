@@ -34,6 +34,7 @@ export interface StoreDetailsProps {
   backLabel?: string
   onBack: () => void
   onShowRoute: () => void
+  onPreorder?: () => void
 }
 
 export function StoreDetails({
@@ -51,6 +52,7 @@ export function StoreDetails({
   backLabel = "Quay lại danh sách",
   onBack,
   onShowRoute,
+  onPreorder,
 }: StoreDetailsProps) {
   const { t } = useI18n()
   const walk = hit?.walk ?? unavailable?.walk ?? fallbackWalk
@@ -117,14 +119,15 @@ export function StoreDetails({
 
         <StoreActivitySummary activity={activity} />
 
-        <div className="mt-4">
-          <button
-            type="button"
-            onClick={onShowRoute}
-            className="ui-button ui-button-primary w-full sm:w-auto"
-          >
-            <span>{t("Xem đường đi")}</span>
+        <div className="details-actions mt-4">
+          <button type="button" onClick={onShowRoute} className="ui-button ui-button-secondary">
+            {t('Xem đường đi')}
           </button>
+          {onPreorder && (
+            <button type="button" onClick={onPreorder} className="ui-button ui-button-primary">
+              {t('Đặt trước')}
+            </button>
+          )}
         </div>
 
       </section>
@@ -260,7 +263,7 @@ export function StoreDetails({
             >
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <h4 className="forecast-label">
-                  {t("Kiểm tra kịp giờ về lớp", "Class timing")} ({t(nextClassLabel)})
+                  {t('Tính giờ đến lớp', 'Check class arrival time')} ({t(nextClassLabel)})
                 </h4>
                 <span className="text-[11px] tabular-nums text-slate-600">
                   {t('Còn', 'Left')} {formatDuration(deadline.availableSec, t)} · {t('ăn', 'eating')}{' '}
@@ -342,23 +345,10 @@ export function StoreDetails({
         <ul className="mt-3 divide-y divide-[var(--line)]">
           {menu.map((item) => {
             const total = item.price_vnd + item.required_vnd
-            const isHighlighted = hit?.item.item === item.item
             return (
-              <li
-                key={item.item}
-                className={`flex items-start justify-between gap-3 py-2.5 first:pt-0 last:pb-0 ${
-                  isHighlighted ? 'font-semibold' : ''
-                }`}
-              >
+              <li key={item.item} className="flex items-start justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
                 <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-sm font-semibold">{item.name}</span>
-                    {isHighlighted && (
-                      <span className="store-status">
-                        {t("Đang khớp")}
-                      </span>
-                    )}
-                  </div>
+                  <span className="text-sm font-semibold">{item.name}</span>
                   {item.required_vnd > 0 && (
                     <p className="mt-0.5 text-xs text-amber-800">
                       {t('Gồm phụ phí', 'Includes required fee')}: {formatVnd(item.required_vnd, t)}

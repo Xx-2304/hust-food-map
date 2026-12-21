@@ -14,6 +14,8 @@ export interface PathEdge {
   meters: number
 }
 
+export type FoodGroup = 'rice' | 'noodles' | 'street' | 'drinks'
+
 export interface Store {
   store: string
   name: string
@@ -22,6 +24,7 @@ export interface Store {
   closes_local: string
   handoff_s: number
   store_type: string
+  food_group?: FoodGroup
   address?: string
   source_url?: string
   node: string
@@ -112,10 +115,25 @@ export interface WaitMetrics {
   single_portion_test_mae_s: number
 }
 
+export interface ScheduledPreorder {
+  store: string
+  startsAtMs: number
+  readyAtMs: number
+  prepSec: number
+}
+
+export interface PreorderLoad {
+  orders: readonly ScheduledPreorder[]
+  lanes: number
+}
+
+export type PreordersByStore = ReadonlyMap<string, readonly ScheduledPreorder[]>
+
 export interface StoreActivity {
   arrivals: number
   waiting: number
   waitSec: number
+  activePreorders: number
 }
 
 export interface LearnedState {

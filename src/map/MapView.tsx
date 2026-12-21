@@ -12,6 +12,8 @@ import {
 import type {
   CampusNode,
   DiscoveryDataset,
+  FoodGroup,
+  Store,
   StoreActivity,
   RankResult,
   StoreHit,
@@ -53,11 +55,36 @@ interface StoreMarkerEntry {
   btn: HTMLButtonElement
 }
 
-function createStoreMarkerEntry(storeId: string, onClick: () => void): StoreMarkerEntry {
+const FOOD_MARKS: Record<FoodGroup, string> = {
+  rice: 'M4 12h16a8 8 0 0 1-16 0Zm5 8h6M6 12a6 6 0 0 1 12 0m-8-4 2-2m1 4 2-2',
+  noodles: 'M4 12h16a8 8 0 0 1-16 0Zm5 8h6M9 12c-2-2 2-3 0-5m4 5c-2-2 2-3 0-5m3 1 4-4m-5 2 3-3',
+  street: 'M7 19a4 4 0 0 1-3-7l8-8a4 4 0 1 1 6 6l-8 8a4 4 0 0 1-3 1Zm2-11 3 3m0-6 3 3m-9 3 3 3',
+  drinks: 'M4 8h12v6a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4Zm12 1h2a2.5 2.5 0 0 1 0 5h-2M3 21h15M8 4h5',
+}
+
+function makeFoodMark(group: FoodGroup) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('aria-hidden', 'true')
+  svg.setAttribute('fill', 'none')
+  svg.setAttribute('stroke', 'currentColor')
+  svg.setAttribute('stroke-width', '1.7')
+  svg.setAttribute('stroke-linecap', 'round')
+  svg.setAttribute('stroke-linejoin', 'round')
+  const path = document.createElementNS(svg.namespaceURI, 'path')
+  path.setAttribute('d', FOOD_MARKS[group])
+  svg.append(path)
+  return svg
+}
+
+function createStoreMarkerEntry(store: Store, onClick: () => void): StoreMarkerEntry {
   const btn = document.createElement('button')
   btn.type = 'button'
-  btn.dataset.testid = `map-store-marker-${storeId}`
+  btn.dataset.testid = `map-store-marker-${store.store}`
   btn.className = 'map-store-pin'
+  const group = store.food_group ?? (store.store_type === 'Quán cà phê' ? 'drinks' : 'rice')
+  btn.dataset.foodGroup = group
+  btn.append(makeFoodMark(group))
   L.DomEvent.disableClickPropagation(btn)
   btn.addEventListener('click', onClick)
 
@@ -246,7 +273,7 @@ export function MapView({
 
       let entry = markerMap.get(store.store)
       if (!entry) {
-        entry = createStoreMarkerEntry(store.store, () => onSelectStoreRef.current(store.store))
+        entry = createStoreMarkerEntry(store, () => onSelectStoreRef.current(store.store))
         entry.marker.setLatLng([storeNode.lat, storeNode.lng])
         entry.marker.addTo(layer)
         markerMap.set(store.store, entry)
@@ -377,7 +404,7 @@ export function MapView({
 
             {selectedDeadline && (
               <div className="deadline-verdicts">
-                <span>{t('Về lớp')} {nextClassLabel ?? ''}:</span>
+                <span>{t('Kịp giờ học')} {nextClassLabel ?? ''}:</span>
                 <span className="deadline-verdict">{t('Đặt trước')}: {selectedDeadline.preOrder.label}</span>
                 <span className="deadline-verdict">{t('Đến quán', 'Order on arrival')}: {selectedDeadline.walkIn.label}</span>
               </div>

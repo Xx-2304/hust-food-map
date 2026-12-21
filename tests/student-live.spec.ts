@@ -24,7 +24,7 @@ for (const width of [360, 1280]) {
       const verdict = page.getByTestId('deadline-badge-osm-way-708550660')
       await expect(verdict).toHaveCount(0)
 
-      await page.getByRole('button', { name: /^Về lớp/ }).click()
+      await page.getByRole('button', { name: /^Kịp giờ học/ }).click()
       await page.getByTestId('deadline-toggle').click()
       const remaining = page.getByLabel('Số phút còn lại')
       const eat = page.getByLabel('Thời gian ăn (phút)')

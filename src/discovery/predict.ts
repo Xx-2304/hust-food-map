@@ -1,6 +1,6 @@
 import { vietnamese, type Translate } from '../translations'
 import { formatDuration } from './formatValues'
-import type { DualTiming, StoreActivity, StoreSnapshot, Trend10m, WaitTable } from './types'
+import type { DualTiming, PreorderLoad, StoreActivity, StoreSnapshot, Trend10m, WaitTable } from './types'
 
 export const FINAL_HANDOFF_S = 10
 const VN_OFFSET_MS = 7 * 3600 * 1000
@@ -88,19 +88,42 @@ export function getLearnedStoreState(waitTable: WaitTable, store: string, now: D
   return { orders, busyStations, waiting }
 }
 
-export function estimateStoreActivity(waitTable: WaitTable, store: string, now: Date): StoreActivity | null {
+function preorderPressure(load: PreorderLoad | undefined, time: Date) {
+  const now = time.getTime()
+  let active = 0
+  let waiting = 0
+  let workSec = 0
+  if (load) {
+    for (const order of load.orders) {
+      if (order.readyAtMs <= now) continue
+      active += 1
+      if (order.startsAtMs > now) waiting += 1
+      workSec += Math.min(order.prepSec, (order.readyAtMs - now) / 1000)
+    }
+  }
+  return { active, waiting, queueSec: Math.ceil(workSec / (load?.lanes || 1)) }
+}
+
+export function estimateStoreActivity(
+  waitTable: WaitTable,
+  store: string,
+  now: Date,
+  load?: PreorderLoad,
+): StoreActivity | null {
   const state = getLearnedStoreState(waitTable, store, now)
   if (!state || state.waiting === null) return null
   const wait = queueAt(waitTable, store, now)
   if (wait === null) return null
+  const preorder = preorderPressure(load, now)
   return {
     arrivals: Math.round(state.orders),
-    waiting: Math.round(state.waiting),
-    waitSec: Math.round(wait),
+    waiting: Math.round(state.waiting) + preorder.waiting,
+    waitSec: Math.round(wait) + preorder.queueSec,
+    activePreorders: preorder.active,
   }
 }
 
-export function getStoreLoadSec(waitTable: WaitTable, store: string, now: Date): number | null {
+export function getStoreLoadSec(waitTable: WaitTable, store: string, now: Date, load?: PreorderLoad): number | null {
   const { openMin, closeMin } = getOperatingBoundsMin(waitTable)
   const { weekday, minuteOfDay } = toVietnamTime(now)
   if (minuteOfDay < openMin || minuteOfDay >= closeMin) {
@@ -109,7 +132,7 @@ export function getStoreLoadSec(waitTable: WaitTable, store: string, now: Date):
   const value = waitTable.state
     ? queueAt(waitTable, store, now)
     : interpolateTable(waitTable.store_load_s, store, weekday, minuteOfDay, waitTable)
-  return value === null ? null : Math.max(0, Math.round(value))
+  return value === null ? null : Math.max(0, Math.round(value)) + preorderPressure(load, now).queueSec
 }
 
 export function predictLiveTiming(
@@ -119,6 +142,7 @@ export function predictLiveTiming(
   item: string,
   baseServiceSec: number,
   store?: string,
+  load?: PreorderLoad,
 ): DualTiming | null {
   const { openMin, closeMin } = getOperatingBoundsMin(waitTable)
   const { weekday, minuteOfDay } = toVietnamTime(now)
@@ -143,8 +167,8 @@ export function predictLiveTiming(
     return null
   }
 
-  const predReadySec = Math.max(0, Math.round(rawReady))
-  const predCompletedSec = Math.max(0, Math.round(rawCompleted))
+  const predReadySec = Math.max(0, Math.round(rawReady)) + preorderPressure(load, now).queueSec
+  const predCompletedSec = Math.max(0, Math.round(rawCompleted)) + preorderPressure(load, arrival).queueSec
   const finalHandoffSec = waitTable.final_handoff_s
   const baseUtcSec = Math.floor(now.getTime() / 1000)
 
@@ -222,7 +246,9 @@ export function predictDemoTiming(
   }
 }
 
-export function predictTrend10m(waitTable: WaitTable, store: string, now: Date, t: Translate = vietnamese): Trend10m {
+export function predictTrend10m(
+  waitTable: WaitTable, store: string, now: Date, t: Translate = vietnamese, load?: PreorderLoad,
+): Trend10m {
   const { openMin, closeMin } = getOperatingBoundsMin(waitTable)
   const { weekday, minuteOfDay } = toVietnamTime(now)
   const nextMinute = minuteOfDay + TREND_HORIZON_MIN
@@ -254,7 +280,9 @@ export function predictTrend10m(waitTable: WaitTable, store: string, now: Date, 
     }
   }
 
-  const deltaSec = Math.round(loadNext - loadNow)
+  const nextTime = new Date(now.getTime() + TREND_HORIZON_MIN * 60000)
+  const deltaSec = Math.round(loadNext - loadNow +
+    preorderPressure(load, nextTime).queueSec - preorderPressure(load, now).queueSec)
   if (deltaSec >= TREND_THRESHOLD_S) {
     return {
       direction: 'rising',

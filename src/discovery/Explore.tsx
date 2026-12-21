@@ -26,6 +26,7 @@ import {
   isOutsideOperatingHours,
 } from './format'
 import { rank } from './rank'
+import { PreorderDialog } from './PreorderDialog'
 import { StoreActivitySummary } from './StoreActivitySummary'
 import { StoreDetails } from './StoreDetails'
 import type {
@@ -35,6 +36,8 @@ import type {
   MenuItem,
   OrderMode,
   SortBy,
+  ScheduledPreorder,
+  Store,
   StoreActivity,
   WaitTable,
 } from './types'
@@ -75,6 +78,8 @@ export function Explore() {
   const [error, setError] = useState<string | null>(null)
 
   const [filter, setFilter] = useState<Filter>(createInitialFilter)
+  const [preorders, setPreorders] = useState<ScheduledPreorder[]>([])
+  const [ordering, setOrdering] = useState<{ store: Store; item: MenuItem } | null>(null)
   const [selectedStoreId, setSelectedStoreId] = useState<string | null>(null)
   const [mapAccess, setMapAccess] = useState<MapAccess | null>(null)
   const [returnMapAccess, setReturnMapAccess] = useState<MapAccess | null>(null)
@@ -146,6 +151,25 @@ export function Explore() {
     return () => window.clearInterval(timer)
   }, [])
 
+  useEffect(() => {
+    const stream = new EventSource('/api/preorders/events')
+    stream.onmessage = (event) => {
+      setPreorders(JSON.parse(event.data) as ScheduledPreorder[])
+      setFilter((previous) => ({ ...previous, now: new Date() }))
+    }
+    return () => stream.close()
+  }, [])
+
+  const preordersByStore = useMemo(() => {
+    const grouped = new Map<string, ScheduledPreorder[]>()
+    for (const order of preorders) {
+      const orders = grouped.get(order.store) ?? []
+      orders.push(order)
+      grouped.set(order.store, orders)
+    }
+    return grouped
+  }, [preorders])
+
   const origins = useMemo(() => {
     if (!data) return []
     return data.nodes.filter((n) => n.kind === 'CLASSROOM' || n.kind === 'GATE')
@@ -178,8 +202,8 @@ export function Explore() {
 
   const result = useMemo(() => {
     if (!data || !waitTable) return null
-    return rank(data, waitTable, filter, t)
-  }, [data, waitTable, filter, t])
+    return rank(data, waitTable, filter, t, preordersByStore)
+  }, [data, waitTable, filter, t, preordersByStore])
 
   const unfilteredMap = mapAccess === 'all' || (selectedStoreId !== null && returnMapAccess === 'all')
   const mapResult = useMemo(() => {
@@ -191,19 +215,21 @@ export function Explore() {
       category: null,
       maxDistanceM: null,
       maxWaitSec: null,
-    }, t)
-  }, [unfilteredMap, data, waitTable, result, filter, t])
+    }, t, preordersByStore)
+  }, [unfilteredMap, data, waitTable, result, filter, t, preordersByStore])
   const storeResult = selectedStoreId && returnMapAccess === 'all' ? mapResult : result
 
   const activityByStore = useMemo(() => {
     const activities = new Map<string, StoreActivity>()
     if (!data || !waitTable) return activities
     for (const store of data.stores) {
-      const activity = estimateStoreActivity(waitTable, store.store, filter.now)
+      const orders = preordersByStore.get(store.store)
+      const load = orders ? { orders, lanes: store.lanes } : undefined
+      const activity = estimateStoreActivity(waitTable, store.store, filter.now, load)
       if (activity) activities.set(store.store, activity)
     }
     return activities
-  }, [data, waitTable, filter.now])
+  }, [data, waitTable, filter.now, preordersByStore])
 
   const outsideHours = waitTable ? isOutsideOperatingHours(waitTable, filter.now) : false
 
@@ -406,6 +432,7 @@ export function Explore() {
                 backLabel={returnMapAccess ? t("Quay lại bản đồ") : t("Quay lại danh sách")}
                 onBack={handleBackToList}
                 onShowRoute={() => handleShowRouteOnMap(selectedStore.store)}
+                onPreorder={selectedHit ? () => setOrdering({ store: selectedStore, item: selectedHit.item }) : undefined}
               />
             ) : (
               <div className="discovery-layout">
@@ -524,7 +551,7 @@ export function Explore() {
                       aria-controls="deadline-options"
                       onClick={() => toggleControl('deadline')}
                     >
-                      <span>{t("Về lớp")}</span>
+                      <span>{t('Kịp giờ học')}</span>
                       {deadline.enabled && <span className="control-summary">{t("Đang bật")}</span>}
                     </button>
                   </div>
@@ -686,15 +713,15 @@ export function Explore() {
                   <section
                     id="deadline-options"
                     className="control-panel"
-                    aria-label={t("Kịp giờ về lớp")}
+                    aria-label={t('Kịp giờ học')}
                     hidden={openControl !== 'deadline'}
                   >
                     <div className="deadline-heading">
-                      <span>{t("Kiểm tra kịp giờ về lớp")}</span>
+                      <span>{t('Tính giờ đến lớp', 'Check class arrival time')}</span>
                       <button
                         type="button"
                         data-testid="deadline-toggle"
-                        aria-label={t("Kiểm tra kịp giờ về lớp")}
+                        aria-label={t('Tính giờ đến lớp', 'Check class arrival time')}
                         aria-pressed={deadline.enabled}
                         onClick={() => setDeadline((prev) => ({ ...prev, enabled: !prev.enabled }))}
                         className="ui-choice"
@@ -815,12 +842,6 @@ export function Explore() {
                   {outsideHours && (
                     <p role="status" className="hours-notice text-sm">
                       {t('Dự báo có từ 07:00 đến 00:00 giờ Việt Nam.', 'Forecasts are available from 07:00 to midnight Vietnam time.')}
-                    </p>
-                  )}
-
-                  {!outsideHours && result.hits.length > 0 && (
-                    <p className="simulation-note">
-                      {t('Thực đơn, giá và tình trạng quán được mô phỏng.', 'Menus, prices and shop activity are simulated.')}
                     </p>
                   )}
 
@@ -966,7 +987,7 @@ export function Explore() {
                                 <button
                                   type="button"
                                   onClick={() => handleShowRouteOnMap(hit.store.store)}
-                                  className="ui-button ui-button-primary"
+                                  className="ui-button ui-button-secondary"
                                 >
                                   {t("Bản đồ")}
                                 </button>
@@ -976,6 +997,13 @@ export function Explore() {
                                   className="ui-button ui-button-secondary"
                                 >
                                   {t("Chi tiết & thực đơn")}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ui-button ui-button-primary store-order-action"
+                                  onClick={() => setOrdering({ store: hit.store, item: hit.item })}
+                                >
+                                  {t('Đặt trước')}
                                 </button>
                               </div>
                             </div>
@@ -1133,6 +1161,15 @@ export function Explore() {
             <path d="m15.5 8.5-2 5-5 2 2-5 5-2Z" />
           </svg>
         </button>
+      )}
+
+      {ordering && (
+        <PreorderDialog
+          store={ordering.store}
+          items={menuByStore.get(ordering.store.store) ?? [ordering.item]}
+          initialItem={ordering.item}
+          onClose={() => setOrdering(null)}
+        />
       )}
 
       {mapAccess && data && mapResult && (

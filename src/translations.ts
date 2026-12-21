@@ -21,7 +21,7 @@ const englishLabels = new Map<string, string>([
   ["Không giới hạn", "No limit"],
   ["Công cụ tìm quán", "Food search tools"],
   ["Bộ lọc", "Filters"],
-  ["Về lớp", "Class timing"],
+  ["Kịp giờ học", "Class timing"],
   ["Đang bật", "On"],
   ["Đang tắt", "Off"],
   ["Dữ liệu", "Data"],
@@ -102,7 +102,6 @@ const englishLabels = new Map<string, string>([
   ["Quán hiện đang tạm đóng hoặc ngoài giờ phục vụ và cũng không khớp bộ lọc hiện tại.", "This place is closed or outside forecast hours and does not match your filters."],
   ["Thực đơn đầy đủ", "Full menu"],
   ["Hết món", "Sold out"],
-  ["Đang khớp", "Matches your search"],
   ["Bản đồ OpenStreetMap", "OpenStreetMap"],
   ["Khung bản đồ tương tác khu vực Bách khoa", "Interactive map of the Bách khoa area"],
   ["Thoáng", "Quiet"],
@@ -198,6 +197,8 @@ const englishLabels = new Map<string, string>([
   ["Trà sữa", "Milk tea"],
   ["Sắp xếp theo", "Sort by"],
   ["Ăn vặt", "Snacks"],
+  ["Bánh cuốn", "Steamed rice rolls"],
+  ["Nem nướng", "Grilled pork rolls"],
 ])
 
 export type Translate = (vietnamese: string, english?: string) => string

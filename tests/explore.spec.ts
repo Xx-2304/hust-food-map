@@ -72,3 +72,29 @@ test('has a settings gear and remembers the selected language after reload', asy
   await expect(dialog).toBeHidden()
   await expect(page.getByRole('searchbox', { name: 'Tìm món hoặc quán' })).toBeVisible()
 })
+
+test('shows a demo QR and submits the order only after payment confirmation', async ({ page }) => {
+  let submissions = 0
+  await page.route('**/api/preorders', async (route) => {
+    const order = route.request().postDataJSON()
+    expect(order).toMatchObject({ store: 'osm-way-708550660', quantity: 2 })
+    expect(order.id).toMatch(/^[a-f0-9]{32}$/)
+    submissions += 1
+    await route.fulfill({ status: 201, json: { readyAtMs: Date.parse('2026-12-21T12:20:00Z') } })
+  })
+  await page.goto('/')
+  const card = page.getByTestId('store-card-osm-way-708550660')
+  await card.getByRole('button', { name: 'Đặt trước', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('Số phần').selectOption('2')
+  await dialog.getByRole('button', { name: 'Hiện mã QR' }).click()
+  await expect(dialog.getByRole('img', { name: /Mã QR demo/ })).toBeVisible()
+  await expect(dialog.getByRole('link', { name: 'Mở liên kết QR' })).toHaveAttribute(
+    'href', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+  )
+  expect(submissions).toBe(0)
+  await dialog.getByRole('button', { name: 'Xác nhận thanh toán mô phỏng' }).click()
+  await expect(dialog.getByRole('heading', { name: 'Đặt trước thành công' })).toBeVisible()
+  await expect(dialog).toContainText('19:20')
+  expect(submissions).toBe(1)
+})

@@ -13,16 +13,16 @@ from tempfile import NamedTemporaryFile
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data"
 PUBLIC = ROOT / "public/data"
-FIRST_DAY = date(2026, 9, 22)
-DAYS = 90
-MIN_ORDERS = 500
+DAYS = 365
+FIRST_DAY = date(2026, 12, 21) - timedelta(days=DAYS)
+MIN_ORDERS = 1_100
 OPEN_MIN = 7 * 60
 CLOSE_MIN = 24 * 60
 SLOT_MINUTES = 5
 SLOT_COUNT = (CLOSE_MIN - OPEN_MIN) // SLOT_MINUTES
 HANDOFF = 10
 SEED = 42
-VERSION = "v2-campus-state"
+VERSION = "v3-campus-state"
 
 # Simulated demand shapes for the 17 hourly buckets, 07:00 through 23:59.
 PROFILES = {
@@ -30,15 +30,83 @@ PROFILES = {
     "quick": (14, 16, 13, 11, 17, 19, 13, 11, 8, 10, 13, 16, 15, 12, 8, 5, 3),
     "drinks": (8, 12, 14, 13, 11, 10, 9, 10, 13, 15, 14, 15, 16, 16, 14, 9, 4),
 }
-# All dish names, prices and service times are simulated examples.
-MENUS = {
-    "meal": [("Cơm gà", "Cơm", 35000, 155), ("Cơm trứng", "Cơm", 26000, 125),
-             ("Bún thịt nướng", "Bún", 38000, 175), ("Mì xào rau", "Mì", 33000, 160)],
-    "quick": [("Bánh mì gà", "Bánh mì", 29000, 130), ("Cơm gà", "Cơm", 38000, 165),
-              ("Khoai chiên", "Ăn vặt", 23000, 110), ("Bánh mì trứng", "Bánh mì", 25000, 105)],
-    "drinks": [("Cà phê sữa", "Cà phê", 28000, 105), ("Trà đào", "Trà", 30000, 100),
-               ("Trà sữa", "Trà sữa", 35000, 130), ("Bánh mì bơ", "Bánh mì", 19000, 85)],
+# Dish names, prices and service times are simulated, including at real locations.
+DISHES = {
+    "chicken_rice": ("Cơm gà", "Cơm", 35000, 155),
+    "daily_rice": ("Cơm bình dân thịt kho", "Cơm", 35000, 150),
+    "pork_set": ("Cơm suất sườn nướng", "Cơm", 42000, 165),
+    "egg_rice": ("Cơm rang trứng", "Cơm", 30000, 125),
+    "beef_rice": ("Cơm rang bò dưa", "Cơm", 42000, 185),
+    "fish_rice": ("Cơm suất cá kho", "Cơm", 40000, 155),
+    "tofu_rice": ("Cơm bình dân đậu sốt cà", "Cơm", 29000, 130),
+    "egg_plate": ("Cơm trứng rau xào", "Cơm", 27000, 110),
+    "vegetable_rice": ("Cơm rang rau củ", "Cơm", 31000, 145),
+    "bun_cha": ("Bún chả Hà Nội", "Bún", 40000, 175),
+    "bun_thit": ("Bún thịt nướng", "Bún", 38000, 165),
+    "bun_bo": ("Bún bò", "Bún", 42000, 155),
+    "bun_oc": ("Bún ốc chuối đậu", "Bún", 43000, 180),
+    "bun_rieu": ("Bún riêu cua", "Bún", 36000, 150),
+    "bun_ca": ("Bún cá", "Bún", 39000, 160),
+    "bun_nem": ("Bún nem nướng", "Bún", 40000, 175),
+    "pho_ga": ("Phở gà", "Phở", 42000, 155),
+    "pho_bo": ("Phở bò tái", "Phở", 45000, 165),
+    "mi_xao": ("Mì xào rau", "Mì", 33000, 150),
+    "mien_ga": ("Miến gà", "Miến", 35000, 145),
+    "banh_cuon": ("Bánh cuốn chả lụa", "Bánh cuốn", 32000, 130),
+    "banh_cuon_trung": ("Bánh cuốn trứng", "Bánh cuốn", 34000, 140),
+    "nem_nuong": ("Nem nướng cuốn rau", "Nem nướng", 42000, 175),
+    "nem_chua": ("Nem chua rán", "Ăn vặt", 26000, 135),
+    "banh_mi_ga": ("Bánh mì gà", "Bánh mì", 29000, 130),
+    "banh_mi_trung": ("Bánh mì trứng", "Bánh mì", 25000, 105),
+    "banh_mi_cha": ("Bánh mì giò chả", "Bánh mì", 30000, 120),
+    "banh_mi_bo": ("Bánh mì bơ", "Bánh mì", 19000, 85),
+    "banh_trang": ("Bánh tráng cuốn", "Ăn vặt", 28000, 120),
+    "xoi_ga": ("Xôi gà xé", "Xôi", 32000, 115),
+    "xoi_trung": ("Xôi trứng", "Xôi", 26000, 100),
+    "fries": ("Khoai chiên", "Ăn vặt", 23000, 110),
+    "ga_ran": ("Gà rán", "Ăn vặt", 36000, 180),
+    "milk_coffee": ("Cà phê sữa", "Cà phê", 28000, 105),
+    "black_coffee": ("Cà phê đen", "Cà phê", 24000, 90),
+    "peach_tea": ("Trà đào", "Trà", 30000, 100),
+    "kumquat_tea": ("Trà tắc", "Trà", 20000, 75),
+    "milk_tea": ("Trà sữa trân châu", "Trà sữa", 35000, 130),
+    "matcha_milk": ("Trà sữa matcha", "Trà sữa", 38000, 125),
+    "orange_juice": ("Nước cam", "Nước ép", 36000, 105),
+    "guava_juice": ("Nước ổi", "Nước ép", 34000, 105),
+    "cocoa": ("Ca cao đá", "Ca cao", 32000, 110),
+    "yogurt": ("Sữa chua trái cây", "Ăn vặt", 32000, 100),
+    "flan": ("Bánh flan", "Ăn vặt", 18000, 70),
 }
+# Each group has core dishes and a rotating selection of additional dishes.
+MENUS = {
+    "rice": (
+        ("daily_rice", "pork_set", "egg_rice", "chicken_rice", "tofu_rice", "bun_cha", "banh_cuon", "nem_nuong"),
+        ("beef_rice", "fish_rice", "egg_plate", "vegetable_rice", "mi_xao", "bun_thit", "xoi_ga"),
+    ),
+    "noodles": (
+        ("bun_cha", "bun_bo", "bun_rieu", "bun_thit", "pho_ga", "banh_cuon", "nem_nuong", "daily_rice"),
+        ("bun_oc", "bun_ca", "bun_nem", "pho_bo", "mien_ga", "mi_xao", "banh_cuon_trung"),
+    ),
+    "street": (
+        ("banh_mi_ga", "banh_mi_trung", "banh_mi_cha", "banh_cuon", "nem_nuong", "xoi_ga", "fries", "egg_rice"),
+        ("banh_trang", "xoi_trung", "nem_chua", "ga_ran", "banh_cuon_trung", "chicken_rice", "kumquat_tea"),
+    ),
+    "drinks": (
+        ("milk_coffee", "black_coffee", "peach_tea", "kumquat_tea", "milk_tea", "orange_juice", "banh_mi_bo", "yogurt"),
+        ("matcha_milk", "guava_juice", "cocoa", "flan", "banh_mi_trung", "xoi_trung", "banh_trang"),
+    ),
+}
+
+
+def food_group(place):
+    name = place["name"].casefold()
+    if name.startswith(("bún", "phở", "miến")):
+        return "noodles"
+    if name.startswith(("bánh mì", "bánh tráng")) or place["category"] == "fast_food":
+        return "street"
+    return "drinks" if place["category"] == "cafe" else "rice"
+
+
 PROFILE_BY_CATEGORY = {"restaurant": "meal", "fast_food": "quick", "cafe": "drinks"}
 TYPE_BY_PROFILE = {"meal": "Quán ăn", "quick": "Quầy ăn nhanh", "drinks": "Quán cà phê"}
 FIELDS = ("date", "store", "ordered_at", "item", "portions", "lanes",
@@ -64,14 +132,18 @@ def build_catalog():
     for index, place in enumerate(places):
         key = f"osm-{place['osm_type']}-{place['osm_id']}"
         profile = PROFILE_BY_CATEGORY[place["category"]]
-        lanes = {"meal": 4, "quick": 4, "drinks": 3}[profile] + (index % 3 == 0)
+        group = food_group(place)
+        lanes = {"meal": 7, "quick": 6, "drinks": 5}[profile] + index % 3
+        core, extras = MENUS[group]
+        dish_keys = (*core, *(extras[(index + offset) % len(extras)] for offset in range(4)))
         stores.append(dict(
             store=key, name=place["name"], address=place["address"], node=key,
             source_url=f"https://www.openstreetmap.org/{place['osm_type']}/{place['osm_id']}",
             lanes=lanes, opens_local="07:00", closes_local="24:00",
-            handoff_s=HANDOFF, store_type=TYPE_BY_PROFILE[profile],
+            handoff_s=HANDOFF, store_type=TYPE_BY_PROFILE[profile], food_group=group,
         ))
-        for position, (name, category, price, seconds) in enumerate(MENUS[profile], 1):
+        for position, dish in enumerate(dish_keys, 1):
+            name, category, price, seconds = DISHES[dish]
             menu.append(dict(
                 store=key, item=f"{key}-{position}", category=category, name=name,
                 price_vnd=price + (index % 5 - 2) * 1000,
@@ -89,7 +161,7 @@ def build_catalog():
 def simulate_day(day, shop_index, profile, store, dishes, writer):
     rng = random.Random(SEED + shop_index * 31337 + day.toordinal() * 1009)
     weekend_factor = 0.7 if day.weekday() >= 5 and profile == "meal" else 1
-    count = MIN_ORDERS + round(rng.randint(0, 150) * weekend_factor)
+    count = MIN_ORDERS + round(rng.randint(0, 250) * weekend_factor)
     weights = [weight * rng.uniform(0.75, 1.25) for weight in PROFILES[profile]]
     hourly = list(range(len(weights))) + rng.choices(range(len(weights)), weights=weights, k=count - len(weights))
     arrivals = sorted(hour * 3600 + rng.randrange(3600) for hour in hourly)
@@ -174,7 +246,7 @@ def fit(catalog, history_path):
                                  (weekdays >= 5).astype(int))])
 
     days = [(FIRST_DAY + timedelta(days=d)).weekday() for d in range(DAYS)]
-    train_end, validation_end = 60, 75
+    train_end, validation_end = DAYS * 2 // 3, DAYS * 5 // 6
     train_features = features(days[:train_end])
     validation_features = features(days[train_end:validation_end])
     test_features = features(days[validation_end:])

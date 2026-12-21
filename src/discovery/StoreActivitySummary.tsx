@@ -20,6 +20,12 @@ export function StoreActivitySummary({ activity }: { activity?: StoreActivity })
         <dt>{t('Chờ hiện tại', 'Wait now')}</dt>
         <dd>{formatDurationCompact(activity.waitSec, t)}</dd>
       </div>
+      {activity.activePreorders > 0 && (
+        <div className="active-preorders">
+          <dt>{t('Đơn đặt trước đang xử lý', 'Active pre-orders')}</dt>
+          <dd>{activity.activePreorders}</dd>
+        </div>
+      )}
     </dl>
   )
 }
