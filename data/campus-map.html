@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>HUST Food Map · Sơ đồ đi bộ</title>
+<style>
+*{box-sizing:border-box}
+body{font:16px/1.45 system-ui,sans-serif;color:#173b35;background:#f6f6f0;margin:0}
+main{max-width:1160px;margin:auto;padding:30px 20px}
+h1{font-size:clamp(26px,4vw,38px);letter-spacing:-1.2px;margin:0}
+p{margin:5px 0 20px;color:#4a6159}
+section{display:grid;grid-template-columns:1fr 310px;gap:18px}
+article,aside{background:white;border:1px solid #d9e2dc;border-radius:18px;overflow:hidden}
+header{display:flex;gap:10px;align-items:center;padding:14px 18px;flex-wrap:wrap}
+button{font:inherit;cursor:pointer;border:0;color:inherit;background:#edf3ef;padding:8px 14px;border-radius:10px}
+button[aria-pressed=true]{background:#086754;color:white}
+aside{padding:10px}
+aside button{width:100%;display:flex;align-items:center;gap:9px;background:white;font-size:14px;text-align:left;padding:11px 8px}
+aside button:hover:not([aria-pressed=true]){background:#edf3ef}
+aside b{width:23px;text-align:center}
+aside span{margin-left:auto;white-space:nowrap}
+svg{width:100%;display:block;background:#e6efe5}
+g[role=button]{cursor:pointer}
+text{font-family:system-ui,sans-serif;text-anchor:middle;font-weight:700;font-size:17px;pointer-events:none}
+footer{padding:17px 20px;font-size:16px}
+footer strong{display:block;font-size:21px}
+@media(max-width:850px){section{grid-template-columns:1fr}main{padding:16px 10px}header{padding:12px;font-size:14px}}
+</style>
+<main>
+<h1>HUST Food Map</h1>
+<p>Sơ đồ mô phỏng 10 quán · Chỉ dùng để thử tuyến đi, chưa xác minh ngoài thực địa.</p>
+<section>
+<article>
+<header>Xuất phát từ <button id="d3">D3</button><button id="gate">Cổng trường</button></header>
+<svg viewBox="-58 -193 620 422" aria-label="Sơ đồ đường đi bộ"></svg>
+<footer aria-live="polite"></footer>
+</article>
+<aside aria-label="Chọn quán theo khoảng cách"></aside>
+</section>
+</main>
+<script>
+const data = {"nodes":[["D3",0,0],["GATE",288,-72],["J",144,0],["K",288,0],["A",144,72],["B",504,0],["C",288,72],["D",0,108],["E",144,-120],["F",288,180],["G",432,-72],["H",504,144],["I",0,-144],["SHOP_J",396,0]],"routes":[["D3","D",108,90,"[\"D3\", \"D\"]"],["D3","I",144,120,"[\"D3\", \"I\"]"],["D3","A",216,180,"[\"D3\", \"J\", \"A\"]"],["D3","E",264,220,"[\"D3\", \"J\", \"E\"]"],["D3","C",360,300,"[\"D3\", \"J\", \"K\", \"C\"]"],["D3","J",396,330,"[\"D3\", \"J\", \"K\", \"SHOP_J\"]"],["D3","F",468,390,"[\"D3\", \"J\", \"K\", \"C\", \"F\"]"],["D3","G",477,398,"[\"D3\", \"J\", \"K\", \"SHOP_J\", \"G\"]"],["D3","B",504,420,"[\"D3\", \"J\", \"K\", \"B\"]"],["D3","H",648,540,"[\"D3\", \"J\", \"K\", \"B\", \"H\"]"],["GATE","C",144,120,"[\"GATE\", \"K\", \"C\"]"],["GATE","G",144,120,"[\"GATE\", \"G\"]"],["GATE","J",180,150,"[\"GATE\", \"K\", \"SHOP_J\"]"],["GATE","F",252,210,"[\"GATE\", \"K\", \"C\", \"F\"]"],["GATE","A",288,240,"[\"GATE\", \"K\", \"J\", \"A\"]"],["GATE","B",288,240,"[\"GATE\", \"K\", \"B\"]"],["GATE","E",336,280,"[\"GATE\", \"K\", \"J\", \"E\"]"],["GATE","H",432,360,"[\"GATE\", \"K\", \"B\", \"H\"]"],["GATE","D",468,390,"[\"GATE\", \"K\", \"J\", \"D3\", \"D\"]"],["GATE","I",504,420,"[\"GATE\", \"K\", \"J\", \"D3\", \"I\"]"]],"edges":[["D3","J",144],["GATE","K",72],["J","K",144],["J","A",72],["K","B",216],["K","C",72],["D3","D",108],["J","E",120],["C","F",108],["GATE","G",144],["B","H",144],["D3","I",144],["K","SHOP_J",108],["G","SHOP_J",81]],"stores":[["A","Cơm Sân Trường","A"],["B","Bếp Góc Phố","B"],["C","Quầy Bánh Mì","C"],["D","Trà Sân Gạch","D"],["E","Phở Giờ Nghỉ","E"],["F","Cơm Nhà Bếp Nhỏ","F"],["G","Cà Phê Hiên Xanh","G"],["H","Mì Trộn Cuối Sân","H"],["I","Xôi Góc Thư Viện","I"],["J","Bếp Chay Lá Non","SHOP_J"]]}
+const point = Object.fromEntries(data.nodes.map(([id,x,y]) => [id,[x,y]]))
+const svg = document.querySelector('svg')
+let origin = 'D3'
+let destination = 'A'
+function draw() {
+    const routes = data.routes.filter(r => r[0] === origin)
+    const [, , meters, seconds, path] = routes.find(r => r[1] === destination)
+    const stops = JSON.parse(path)
+    const selected = data.stores.find(s => s[0] === destination)
+    const roads = data.edges.map(([a,b]) => 'M'+point[a]+' L'+point[b]).join(' ')
+    svg.innerHTML = '<path d="'+roads+'" stroke="#c8dace" stroke-width="17" stroke-linecap="round"/>' +
+        '<path d="'+roads+'" stroke="white" stroke-width="13" stroke-linecap="round"/>' +
+        '<polyline points="'+stops.map(id=>point[id]).join(' ')+'" fill="none" stroke="#008565" stroke-linejoin="round" stroke-width="7"/>'
+    const places = [...data.stores,['D3','D3','D3'],['Cổng','Cổng trường','GATE']]
+    for (const [key,label,node] of places) {
+        const isStart = node==='D3' || node==='GATE'
+        const chosen = isStart ? node===origin : key===destination
+        const color = chosen ? (isStart ? '#c44814' : '#07644e') : '#fff'
+        const group = document.createElementNS(svg.namespaceURI,'g')
+        group.setAttribute('transform','translate('+point[node]+')')
+        group.setAttribute('tabindex','0')
+        group.setAttribute('role','button')
+        group.setAttribute('aria-label',label)
+        group.innerHTML = '<title>'+label+'</title><rect x="-'+(isStart?32:20)+'" y="-20" width="'+(isStart?64:40)+'" height="40" rx="18" fill="'+color+'" stroke="#456458" stroke-width="1.5"/><text y="6" fill="'+(chosen?'white':'#153f31')+'">'+key+'</text>'
+        group.onclick = () => { if(isStart) origin=node; else destination=key; draw() }
+        group.onkeydown = e => { if(e.key==='Enter'||e.key===' ') group.onclick() }
+        svg.append(group)
+    }
+    const list = document.querySelector('aside')
+    list.replaceChildren()
+    for (const [,id,distance] of routes) {
+        const name = data.stores.find(s=>s[0]===id)[1]
+        const button = document.createElement('button')
+        button.innerHTML = '<b>'+id+'</b>'+name+'<span>'+distance+' m</span>'
+        button.setAttribute('aria-pressed',id===destination)
+        button.onclick = () => { destination=id; draw() }
+        list.append(button)
+    }
+    document.querySelector('footer').innerHTML = '<strong>'+selected[1]+'</strong>'+meters+' m · '+Math.floor(seconds/60)+' phút '+(seconds%60?seconds%60+' giây ':'')+'đi bộ · 1,2 m/s'
+    document.getElementById('d3').setAttribute('aria-pressed',origin==='D3')
+    document.getElementById('gate').setAttribute('aria-pressed',origin==='GATE')
+}
+document.getElementById('d3').onclick = () => {origin='D3'; draw()}
+document.getElementById('gate').onclick = () => {origin='GATE'; draw()}
+draw()
+</script>
+</html>

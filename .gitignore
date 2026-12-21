@@ -1,0 +1,18 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+
+# Test & tool caches
+.pytest_cache/
+__pycache__/
+*.pyc
+playwright-report/
+test-results/
+
+# Large generated / replay datasets
+data/*.sqlite3
+data/*.csv
+data/replay/
+
+# Superpowers SDD scratch workspace
+.superpowers/
