@@ -65,78 +65,62 @@ export function getOriginLabel(node: CampusNode): string {
   return shortMap[node.node] ?? node.label
 }
 
-export const LOAD_META: Record<LoadLevel, { label: string; className: string }> = {
+export const LOAD_META: Record<LoadLevel, { label: string }> = {
   low: {
     label: 'Thoáng',
-    className: 'bg-emerald-50 text-emerald-800 border-emerald-200',
   },
   medium: {
     label: 'Vừa phải',
-    className: 'bg-amber-50 text-amber-800 border-amber-200',
   },
   high: {
     label: 'Đông',
-    className: 'bg-rose-50 text-rose-800 border-rose-200',
   },
   closed: {
     label: 'Đóng cửa',
-    className: 'bg-zinc-100 text-zinc-600 border-zinc-200',
   },
 }
 
-export const TREND_META: Record<TrendDirection, { icon: string; className: string }> = {
+export const TREND_META: Record<TrendDirection, { icon: string }> = {
   rising: {
     icon: '↗',
-    className: 'bg-rose-50 text-rose-800 border-rose-200',
   },
   easing: {
     icon: '↘',
-    className: 'bg-emerald-50 text-emerald-800 border-emerald-200',
   },
   steady: {
     icon: '→',
-    className: 'bg-slate-100 text-slate-700 border-slate-200',
   },
   closed: {
     icon: '•',
-    className: 'bg-zinc-100 text-zinc-600 border-zinc-200',
   },
 }
 
 export const UNAVAILABLE_META: Record<
   UnavailableReason,
-  { badge: string; className: string }
+  { badge: string }
 > = {
   sold_out: {
     badge: 'Hết món',
-    className: 'bg-amber-50 text-amber-800 border-amber-200',
   },
   closed: {
     badge: 'Tạm đóng',
-    className: 'bg-zinc-100 text-zinc-700 border-zinc-300',
   },
   outside_hours: {
     badge: 'Ngoài giờ',
-    className: 'bg-slate-100 text-slate-700 border-slate-300',
   },
   over_budget: {
     badge: 'Vượt ngân sách',
-    className: 'bg-rose-50 text-rose-800 border-rose-200',
   },
   too_far: {
     badge: 'Quá xa',
-    className: 'bg-sky-50 text-sky-800 border-sky-200',
   },
   too_long: {
     badge: 'Chờ quá lâu',
-    className: 'bg-orange-50 text-orange-800 border-orange-200',
   },
   no_route: {
     badge: 'Không có đường',
-    className: 'bg-zinc-100 text-zinc-700 border-zinc-300',
   },
   missing_snapshot: {
     badge: 'Thiếu dữ liệu',
-    className: 'bg-zinc-100 text-zinc-700 border-zinc-300',
   },
 }

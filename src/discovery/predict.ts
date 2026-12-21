@@ -1,6 +1,6 @@
 import { vietnamese, type Translate } from '../translations'
 import { formatDuration } from './formatValues'
-import type { DualTiming, StoreSnapshot, Trend10m, WaitTable } from './types'
+import type { DualTiming, StoreActivity, StoreSnapshot, Trend10m, WaitTable } from './types'
 
 export const FINAL_HANDOFF_S = 10
 const VN_OFFSET_MS = 7 * 3600 * 1000
@@ -82,7 +82,22 @@ export function getLearnedStoreState(waitTable: WaitTable, store: string, now: D
   const orders = interpolateTable(state.orders_15m, store, weekday, minuteOfDay, waitTable)
   const busyStations = interpolateTable(state.busy_stations, store, weekday, minuteOfDay, waitTable)
   if (orders === null || busyStations === null) return null
-  return { orders, busyStations }
+  const waiting = state.waiting_orders
+    ? interpolateTable(state.waiting_orders, store, weekday, minuteOfDay, waitTable)
+    : null
+  return { orders, busyStations, waiting }
+}
+
+export function estimateStoreActivity(waitTable: WaitTable, store: string, now: Date): StoreActivity | null {
+  const state = getLearnedStoreState(waitTable, store, now)
+  if (!state || state.waiting === null) return null
+  const wait = queueAt(waitTable, store, now)
+  if (wait === null) return null
+  return {
+    arrivals: Math.round(state.orders),
+    waiting: Math.round(state.waiting),
+    waitSec: Math.round(wait),
+  }
 }
 
 export function getStoreLoadSec(waitTable: WaitTable, store: string, now: Date): number | null {

@@ -112,10 +112,17 @@ export interface WaitMetrics {
   single_portion_test_mae_s: number
 }
 
+export interface StoreActivity {
+  arrivals: number
+  waiting: number
+  waitSec: number
+}
+
 export interface LearnedState {
   queue_s: Record<string, number[][]>
   orders_15m: Record<string, number[][]>
   busy_stations: Record<string, number[][]>
+  waiting_orders?: Record<string, number[][]>
   noise_s: Record<string, number>
 }
 

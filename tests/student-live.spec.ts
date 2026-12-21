@@ -26,7 +26,12 @@ for (const width of [360, 1280]) {
 
       await page.getByRole('button', { name: /^Về lớp/ }).click()
       await page.getByTestId('deadline-toggle').click()
-      await page.getByLabel('Số phút còn lại').fill('35')
+      const remaining = page.getByLabel('Số phút còn lại')
+      const eat = page.getByLabel('Thời gian ăn (phút)')
+      const buffer = page.getByLabel('Thời gian dự phòng (phút)')
+      const fields = await Promise.all([remaining.boundingBox(), eat.boundingBox(), buffer.boundingBox()])
+      expect(fields.every((field) => field && field.y === fields[0]?.y && field.height === fields[0]?.height)).toBe(true)
+      await remaining.fill('35')
       await expect(verdict).toContainText('Đặt trước: Kịp')
       await expect(verdict).toContainText('Đến quán: Kịp')
       await page.getByLabel('Số phút còn lại').fill('')

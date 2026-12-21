@@ -42,7 +42,7 @@ MENUS = {
 PROFILE_BY_CATEGORY = {"restaurant": "meal", "fast_food": "quick", "cafe": "drinks"}
 TYPE_BY_PROFILE = {"meal": "Quán ăn", "quick": "Quầy ăn nhanh", "drinks": "Quán cà phê"}
 FIELDS = ("date", "store", "ordered_at", "item", "portions", "lanes",
-          "orders_last_15m", "busy_stations", "queue_s", "prep_s", "completed_s")
+          "orders_last_15m", "busy_stations", "waiting_orders", "queue_s", "prep_s", "completed_s")
 
 
 def read_json(path):
@@ -95,6 +95,7 @@ def simulate_day(day, shop_index, profile, store, dishes, writer):
     arrivals = sorted(hour * 3600 + rng.randrange(3600) for hour in hourly)
     available = [0] * store["lanes"]
     recent = deque()
+    waiting_starts = deque()
     cursor = 0
     states = []
     date_label = day.isoformat()
@@ -102,21 +103,27 @@ def simulate_day(day, shop_index, profile, store, dishes, writer):
     def observed_state(second):
         while recent and recent[0] <= second - 900:
             recent.popleft()
-        return max(0, available[0] - second), len(recent), sum(lane > second for lane in available)
+        while waiting_starts and waiting_starts[0] <= second:
+            waiting_starts.popleft()
+        return (max(0, available[0] - second), len(recent),
+                sum(lane > second for lane in available), len(waiting_starts))
 
     def place_order(second):
-        queue, orders, busy = observed_state(second)
+        queue, orders, busy, waiting = observed_state(second)
         item = rng.choice(dishes)
         portions = 2 if rng.random() < 0.12 else 1
         prep = max(1, round((item["service_s"] - HANDOFF) * portions * rng.triangular(0.8, 1.3, 1)))
-        completed = second + queue + prep + HANDOFF
+        starts = second + queue
+        if queue > 0:
+            waiting_starts.append(starts)
+        completed = starts + prep + HANDOFF
         heapq.heapreplace(available, completed)
         recent.append(second)
         opened_second = OPEN_MIN * 60 + second
         hour, remainder = divmod(opened_second, 3600)
         minute, sec = divmod(remainder, 60)
         writer.writerow((date_label, store["store"], f"{date_label}T{hour:02d}:{minute:02d}:{sec:02d}+07:00",
-                         item["item"], portions, store["lanes"], orders, busy, queue, prep, completed - second))
+                         item["item"], portions, store["lanes"], orders, busy, waiting, queue, prep, completed - second))
 
     for slot in range(SLOT_COUNT):
         midpoint = slot * SLOT_MINUTES * 60 + SLOT_MINUTES * 30
@@ -137,8 +144,9 @@ def fit(catalog, history_path):
     profiles = [next(p for p, kind in TYPE_BY_PROFILE.items() if kind == s["store_type"]) for s in stores]
     menus = {store["store"]: [item for item in catalog["menu"] if item["store"] == store["store"]]
              for store in stores}
+    targets = ("queue_s", "orders_15m", "busy_stations", "waiting_orders")
     shape = (DAYS, len(stores), SLOT_COUNT)
-    state_values = np.empty((*shape, 3), dtype=np.float32)
+    state_values = np.empty((*shape, len(targets)), dtype=np.float32)
     total_orders = 0
     with NamedTemporaryFile(mode="w", encoding="utf-8", newline="", dir=history_path.parent, delete=False) as handle:
         pending = Path(handle.name)
@@ -171,7 +179,6 @@ def fit(catalog, history_path):
     validation_features = features(days[train_end:validation_end])
     test_features = features(days[validation_end:])
     grid_features = features(range(7))
-    targets = ("queue_s", "orders_15m", "busy_stations")
     series = {}
     noise = {}
     errors = {}

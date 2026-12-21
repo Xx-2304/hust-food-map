@@ -2,13 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import hustLogo from '../../hust-logo.png'
 import { Settings } from '../Settings'
 import { useI18n } from '../i18n'
+import { MapDialog } from '../map/MapDialog'
 import { MapView } from '../map/MapView'
 import { nearestOrigin, route } from '../map/route'
 import {
   evaluateDeadline,
   type DeadlineResult,
 } from './deadline'
-import { predictTrend10m } from './predict'
+import { estimateStoreActivity, predictTrend10m } from './predict'
 import {
   BUDGET_PRESETS,
   DISTANCE_OPTIONS,
@@ -25,6 +26,7 @@ import {
   isOutsideOperatingHours,
 } from './format'
 import { rank } from './rank'
+import { StoreActivitySummary } from './StoreActivitySummary'
 import { StoreDetails } from './StoreDetails'
 import type {
   CampusNode,
@@ -33,10 +35,12 @@ import type {
   MenuItem,
   OrderMode,
   SortBy,
+  StoreActivity,
   WaitTable,
 } from './types'
 
 type DiscoveryControl = 'filters' | 'deadline'
+type MapAccess = 'all' | 'route'
 
 function createInitialFilter(): Filter {
   return {
@@ -72,11 +76,11 @@ export function Explore() {
 
   const [filter, setFilter] = useState<Filter>(createInitialFilter)
   const [selectedStoreId, setSelectedStoreId] = useState<string | null>(null)
-  const [viewMode, setViewMode] = useState<'list' | 'map'>('list')
-  const [returnView, setReturnView] = useState<'list' | 'map'>('list')
+  const [mapAccess, setMapAccess] = useState<MapAccess | null>(null)
+  const [returnMapAccess, setReturnMapAccess] = useState<MapAccess | null>(null)
   const [mapStoreId, setMapStoreId] = useState<string | null>(null)
   const [openControl, setOpenControl] = useState<DiscoveryControl | null>(null)
-  const resultsRef = useRef<HTMLDivElement>(null)
+  const searchRef = useRef<HTMLInputElement>(null)
   const returnScrollRef = useRef(0)
   const gpsReqIdRef = useRef(0)
   const [gpsStatus, setGpsStatus] = useState<{
@@ -177,6 +181,30 @@ export function Explore() {
     return rank(data, waitTable, filter, t)
   }, [data, waitTable, filter, t])
 
+  const unfilteredMap = mapAccess === 'all' || (selectedStoreId !== null && returnMapAccess === 'all')
+  const mapResult = useMemo(() => {
+    if (!unfilteredMap || !data || !waitTable) return result
+    return rank(data, waitTable, {
+      ...filter,
+      query: '',
+      maxVnd: null,
+      category: null,
+      maxDistanceM: null,
+      maxWaitSec: null,
+    }, t)
+  }, [unfilteredMap, data, waitTable, result, filter, t])
+  const storeResult = selectedStoreId && returnMapAccess === 'all' ? mapResult : result
+
+  const activityByStore = useMemo(() => {
+    const activities = new Map<string, StoreActivity>()
+    if (!data || !waitTable) return activities
+    for (const store of data.stores) {
+      const activity = estimateStoreActivity(waitTable, store.store, filter.now)
+      if (activity) activities.set(store.store, activity)
+    }
+    return activities
+  }, [data, waitTable, filter.now])
+
   const outsideHours = waitTable ? isOutsideOperatingHours(waitTable, filter.now) : false
 
   const extraFilterCount =
@@ -190,14 +218,14 @@ export function Explore() {
   }, [data, selectedStoreId])
 
   const selectedHit = useMemo(() => {
-    if (!result || !selectedStoreId) return null
-    return result.hits.find((h) => h.store.store === selectedStoreId) ?? null
-  }, [result, selectedStoreId])
+    if (!storeResult || !selectedStoreId) return null
+    return storeResult.hits.find((h) => h.store.store === selectedStoreId) ?? null
+  }, [storeResult, selectedStoreId])
 
   const selectedUnavailable = useMemo(() => {
-    if (!result || !selectedStoreId) return null
-    return result.unavailable.find((u) => u.store === selectedStoreId) ?? null
-  }, [result, selectedStoreId])
+    if (!storeResult || !selectedStoreId) return null
+    return storeResult.unavailable.find((u) => u.store === selectedStoreId) ?? null
+  }, [storeResult, selectedStoreId])
 
   const selectedFallback = useMemo(() => {
     if (!data || !waitTable || !selectedStore || selectedHit || selectedUnavailable) {
@@ -224,13 +252,14 @@ export function Explore() {
   const parsedBufferMin = parseDeadlineInt(deadlineDraft.bufferMin, 0) ?? 0
   const isDeadlineAvailableValid = parsedAvailableMin !== null
 
+  const deadlineResult = mapAccess ? mapResult : storeResult
   const deadlineByStore = useMemo(() => {
     const map = new Map<string, DeadlineResult>()
-    if (!deadline.enabled || parsedAvailableMin === null || !data || !result) return map
+    if (!deadline.enabled || parsedAvailableMin === null || !data || !deadlineResult) return map
     const availableSec = parsedAvailableMin * 60
     const eatSec = parsedEatMin * 60
     const bufferSec = parsedBufferMin * 60
-    for (const hit of result.hits) {
+    for (const hit of deadlineResult.hits) {
       const back = route(data.paths, hit.store.node, deadline.nextClass)
       map.set(hit.store.store, evaluateDeadline(hit.timing, availableSec, eatSec, back, bufferSec, t))
     }
@@ -242,7 +271,7 @@ export function Explore() {
     parsedEatMin,
     parsedBufferMin,
     data,
-    result,
+    deadlineResult,
     t,
   ])
 
@@ -254,24 +283,38 @@ export function Explore() {
     setOpenControl((current) => current === control ? null : control)
   }
 
-  function openStoreDetails(storeId: string, fromView: 'list' | 'map' = viewMode) {
-    returnScrollRef.current = window.scrollY
-    setReturnView(fromView)
+  function openStoreDetails(storeId: string, fromMap: MapAccess | null = null) {
+    if (!selectedStoreId) returnScrollRef.current = window.scrollY
+    setReturnMapAccess(fromMap)
+    setMapAccess(null)
     setSelectedStoreId(storeId)
     window.scrollTo({ top: 0 })
   }
 
   function handleBackToList() {
     setSelectedStoreId(null)
-    setViewMode(returnView)
-    window.requestAnimationFrame(() => window.scrollTo({ top: returnScrollRef.current }))
+    setReturnMapAccess(null)
+    window.requestAnimationFrame(() => {
+      window.scrollTo({ top: returnScrollRef.current })
+      if (returnMapAccess) setMapAccess(returnMapAccess)
+    })
   }
 
   function handleShowRouteOnMap(storeId: string) {
-    setSelectedStoreId(null)
     setMapStoreId(storeId)
-    setViewMode('map')
-    window.requestAnimationFrame(() => resultsRef.current?.scrollIntoView({ block: 'start' }))
+    setMapAccess('route')
+  }
+
+  function handleMapSearch(query: string) {
+    setFilter((previous) => ({ ...previous, query }))
+    setSelectedStoreId(null)
+    setReturnMapAccess(null)
+    setMapAccess(null)
+    window.requestAnimationFrame(() => {
+      const search = searchRef.current
+      search?.focus()
+      search?.setSelectionRange(query.length, query.length)
+    })
   }
 
   function handleUseGps() {
@@ -354,12 +397,13 @@ export function Explore() {
                 fallbackWalk={selectedFallback?.walk ?? null}
                 fallbackTrend10m={selectedFallback?.trend10m ?? null}
                 store={selectedStore}
+                activity={activityByStore.get(selectedStore.store)}
                 menu={menuByStore.get(selectedStore.store) ?? []}
                 orderMode={filter.orderMode}
                 originLabel={t(originDisplayLabel)}
                 deadline={selectedDeadline}
                 nextClassLabel={t(nextClassDisplayLabel)}
-                backLabel={returnView === 'map' ? t("Quay lại bản đồ") : t("Quay lại danh sách")}
+                backLabel={returnMapAccess ? t("Quay lại bản đồ") : t("Quay lại danh sách")}
                 onBack={handleBackToList}
                 onShowRoute={() => handleShowRouteOnMap(selectedStore.store)}
               />
@@ -371,6 +415,7 @@ export function Explore() {
                     <span className="sr-only">{t("Tìm món hoặc quán")}</span>
                     <input
                       id="search-input"
+                      ref={searchRef}
                       type="search"
                       placeholder={t("Tìm món hoặc quán")}
                       value={filter.query}
@@ -659,7 +704,7 @@ export function Explore() {
                     </div>
                     {deadline.enabled && (
                       <div className="control-body deadline-fields">
-                        <label className="block">
+                        <label className="deadline-classroom">
                           <span className="field-label">
                             {t("Giảng đường tiết sau")}
                           </span>
@@ -690,6 +735,7 @@ export function Explore() {
                             step={1}
                             aria-label={t("Số phút còn lại")}
                             aria-invalid={!isDeadlineAvailableValid}
+                            aria-describedby={isDeadlineAvailableValid ? undefined : 'deadline-available-hint'}
                             value={deadlineDraft.availableMin}
                             onChange={(e) =>
                               setDeadlineDraft((prev) => ({
@@ -699,15 +745,6 @@ export function Explore() {
                             }
                             className="ui-field tabular-nums"
                           />
-                          {!isDeadlineAvailableValid && (
-                            <span
-                              role="alert"
-                              data-testid="deadline-available-hint"
-                              className="mt-1 block text-[11px] font-medium text-rose-700"
-                            >
-                              {t("Nhập ít nhất 1 phút")}
-                            </span>
-                          )}
                         </label>
                         <label className="block">
                           <span className="field-label">
@@ -751,39 +788,27 @@ export function Explore() {
                             className="ui-field tabular-nums"
                           />
                         </label>
+                        {!isDeadlineAvailableValid && (
+                          <p
+                            id="deadline-available-hint"
+                            role="alert"
+                            data-testid="deadline-available-hint"
+                            className="deadline-error"
+                          >
+                            {t("Nhập ít nhất 1 phút")}
+                          </p>
+                        )}
                       </div>
                     )}
                   </section>
 
                 </aside>
 
-                <div className="discovery-results" ref={resultsRef}>
+                <div className="discovery-results">
                   <div className="results-toolbar">
                     <div className="results-meta">
-                      <h2>{viewMode === 'list' ? t('Kết quả', 'Results') : t("Bản đồ khu Bách khoa")}</h2>
-                      <p>
-                        {formatVnDateClock(filter.now)} · {t('Giờ Việt Nam', 'Vietnam time')}
-                      </p>
-                    </div>
-                    <div role="group" aria-label={t("Chế độ hiển thị")} className="switch-control">
-                      <button
-                        type="button"
-                        data-testid="view-list"
-                        aria-pressed={viewMode === 'list'}
-                        onClick={() => setViewMode('list')}
-                        className="ui-choice"
-                      >
-                        {t("Danh sách")}
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="view-map"
-                        aria-pressed={viewMode === 'map'}
-                        onClick={() => setViewMode('map')}
-                        className="ui-choice"
-                      >
-                        {t("Bản đồ")}
-                      </button>
+                      <h2>{t('Kết quả', 'Results')}</h2>
+                      <p>{formatVnDateClock(filter.now)} · {t('Giờ Việt Nam', 'Vietnam time')}</p>
                     </div>
                   </div>
 
@@ -793,28 +818,13 @@ export function Explore() {
                     </p>
                   )}
 
-                  {viewMode === 'list' && !outsideHours && result.hits.length > 0 && (
+                  {!outsideHours && result.hits.length > 0 && (
                     <p className="simulation-note">
-                      {t('Thực đơn, giá và thời gian chờ được mô phỏng.', 'Menus, prices and wait times are simulated.')}
+                      {t('Thực đơn, giá và tình trạng quán được mô phỏng.', 'Menus, prices and shop activity are simulated.')}
                     </p>
                   )}
 
-                  {viewMode === 'map' ? (
-                    <MapView
-                      data={data}
-                      nodesById={nodesById}
-                      origin={filter.origin}
-                      originLabel={t(originDisplayLabel)}
-                      result={result}
-                      selectedStoreId={mapStoreId}
-                      deadlineByStore={
-                        deadline.enabled && isDeadlineAvailableValid ? deadlineByStore : undefined
-                      }
-                      nextClassLabel={t(nextClassDisplayLabel)}
-                      onSelectStore={setMapStoreId}
-                      onOpenDetails={(storeId) => openStoreDetails(storeId, 'map')}
-                    />
-                  ) : result.hits.length > 0 ? (
+                  {result.hits.length > 0 ? (
                     <div className="store-list">
                       {result.hits.map((hit) => {
                         const loadInfo = LOAD_META[hit.loadLevel]
@@ -838,11 +848,13 @@ export function Explore() {
                                 </p>
                               </div>
                               <span
-                                className={`store-status ${loadInfo.className}`}
+                                className="store-status"
                               >
                                 {t(loadInfo.label)}
                               </span>
                             </div>
+
+                            <StoreActivitySummary activity={activityByStore.get(hit.store.store)} />
 
                             {/* Matched item + price */}
                             <div className="store-item">
@@ -926,27 +938,15 @@ export function Explore() {
                               return (
                                 <div
                                   data-testid={`deadline-badge-${hit.store.store}`}
-                                  className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums"
+                                  className="deadline-verdicts"
                                 >
                                   <span
-                                    className={`rounded-full border px-2 py-0.5 font-semibold ${
-                                      dl.preOrder.onTime === true
-                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                                        : dl.preOrder.onTime === false
-                                          ? 'border-rose-200 bg-rose-50 text-rose-800'
-                                          : 'border-slate-200 bg-slate-100 text-slate-700'
-                                    }`}
+                                    className="deadline-verdict"
                                   >
                                     {t("Đặt trước")}: {dl.preOrder.label}
                                   </span>
                                   <span
-                                    className={`rounded-full border px-2 py-0.5 font-semibold ${
-                                      dl.walkIn.onTime === true
-                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                                        : dl.walkIn.onTime === false
-                                          ? 'border-rose-200 bg-rose-50 text-rose-800'
-                                          : 'border-slate-200 bg-slate-100 text-slate-700'
-                                    }`}
+                                    className="deadline-verdict"
                                   >
                                     {t("Đến quán", "Order on arrival")}: {dl.walkIn.label}
                                   </span>
@@ -957,7 +957,7 @@ export function Explore() {
                             {/* Bottom row: 10m trend + route/details CTAs */}
                             <div className="store-footer">
                               <span
-                                className={`store-trend ${trendInfo.className}`}
+                                className="store-trend"
                               >
                                 <span aria-hidden="true">{trendInfo.icon}</span>
                                 <span>{hit.trend10m.label}</span>
@@ -968,11 +968,11 @@ export function Explore() {
                                   onClick={() => handleShowRouteOnMap(hit.store.store)}
                                   className="ui-button ui-button-primary"
                                 >
-                                  {t("Xem đường đi")}
+                                  {t("Bản đồ")}
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => openStoreDetails(hit.store.store, 'list')}
+                                  onClick={() => openStoreDetails(hit.store.store)}
                                   className="ui-button ui-button-secondary"
                                 >
                                   {t("Chi tiết & thực đơn")}
@@ -1061,7 +1061,7 @@ export function Explore() {
                   ) : null}
 
                   {/* Unavailable stores distinguishing sold_out vs closed vs over_budget etc. */}
-                  {viewMode === 'list' && result.unavailable.length > 0 && (
+                  {result.unavailable.length > 0 && (
                     <section
                       data-testid="unavailable-section"
                       aria-label={t("Các quán tạm chưa khả dụng")}
@@ -1086,7 +1086,7 @@ export function Explore() {
                                     {u.name}
                                   </span>
                                   {!outsideHours && (
-                                    <span className={`store-status ${meta.className}`}>
+                                    <span className="store-status">
                                       {u.reason === 'outside_hours' ? t('Ngoài giờ dự báo', 'Outside forecast hours') : t(meta.badge)}
                                     </span>
                                   )}
@@ -1116,6 +1116,42 @@ export function Explore() {
         )}
       </main>
 
+      {!selectedStore && data && result && (
+        <button
+          type="button"
+          className="map-launcher"
+          aria-label={t('Mở bản đồ tất cả quán', 'Open map of all places')}
+          title={t('Bản đồ')}
+          aria-haspopup="dialog"
+          onClick={() => {
+            setMapStoreId(null)
+            setMapAccess('all')
+          }}
+        >
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="m15.5 8.5-2 5-5 2 2-5 5-2Z" />
+          </svg>
+        </button>
+      )}
+
+      {mapAccess && data && mapResult && (
+        <MapDialog query={filter.query} onSearch={handleMapSearch} onClose={() => setMapAccess(null)}>
+          <MapView
+            data={data}
+            nodesById={nodesById}
+            origin={filter.origin}
+            originLabel={t(originDisplayLabel)}
+            result={mapResult}
+            activityByStore={activityByStore}
+            selectedStoreId={mapStoreId}
+            deadlineByStore={deadlineByStore}
+            nextClassLabel={t(nextClassDisplayLabel)}
+            onSelectStore={setMapStoreId}
+            onOpenDetails={(storeId) => openStoreDetails(storeId, mapAccess)}
+          />
+        </MapDialog>
+      )}
     </div>
   )
 }

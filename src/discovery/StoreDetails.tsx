@@ -1,4 +1,5 @@
 import { useI18n } from '../i18n'
+import { StoreActivitySummary } from './StoreActivitySummary'
 import type { DeadlineResult } from './deadline'
 import {
   LOAD_META,
@@ -11,6 +12,7 @@ import {
 import type {
   MenuItem,
   Store,
+  StoreActivity,
   StoreHit,
   Trend10m,
   UnavailableStore,
@@ -23,6 +25,7 @@ export interface StoreDetailsProps {
   fallbackWalk?: Walk | null
   fallbackTrend10m?: Trend10m | null
   store: Store
+  activity?: StoreActivity
   menu: MenuItem[]
   orderMode?: 'pre_order' | 'walk_in'
   originLabel?: string
@@ -39,6 +42,7 @@ export function StoreDetails({
   fallbackWalk = null,
   fallbackTrend10m = null,
   store,
+  activity,
   menu,
   orderMode = 'walk_in',
   originLabel = "Điểm xuất phát",
@@ -53,12 +57,11 @@ export function StoreDetails({
   const isFilteredOut = !hit && !unavailable
   const loadLevel = hit?.loadLevel ?? unavailable?.loadLevel ?? 'closed'
   const trend10m = hit?.trend10m ?? unavailable?.trend10m ?? fallbackTrend10m
-  const badgeInfo = isFilteredOut || unavailable?.reason === 'outside_hours'
-    ? {
-        label: isFilteredOut ? t('Ngoài lọc hiện tại') : t('Ngoài giờ dự báo', 'Outside forecast hours'),
-        className: 'bg-slate-100 text-slate-700 border-slate-300',
-      }
-    : LOAD_META[loadLevel]
+  const statusLabel = isFilteredOut
+    ? t('Ngoài lọc hiện tại')
+    : unavailable?.reason === 'outside_hours'
+      ? t('Ngoài giờ dự báo', 'Outside forecast hours')
+      : t(LOAD_META[loadLevel].label)
   const trendInfo = trend10m ? TREND_META[trend10m.direction] : null
   const unavailableInfo = unavailable ? UNAVAILABLE_META[unavailable.reason] : null
 
@@ -79,9 +82,9 @@ export function StoreDetails({
             <h2 className="store-details-title mt-1">{store.name}</h2>
           </div>
           <span
-            className={`inline-flex shrink-0 items-center rounded-full border px-2.5 py-1 text-xs font-semibold ${badgeInfo.className}`}
+            className="store-status"
           >
-            {t(badgeInfo.label)}
+            {statusLabel}
           </span>
         </div>
 
@@ -104,13 +107,15 @@ export function StoreDetails({
         {trend10m && trendInfo && (
           <div className="mt-3">
             <span
-              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium ${trendInfo.className}`}
+              className="store-trend"
             >
               <span aria-hidden="true">{trendInfo.icon}</span>
               <span>{trend10m.label}</span>
             </span>
           </div>
         )}
+
+        <StoreActivitySummary activity={activity} />
 
         <div className="mt-4">
           <button
@@ -154,7 +159,7 @@ export function StoreDetails({
                   {t("Đặt trước ngay")}
                 </p>
                 {orderMode === 'pre_order' && (
-                  <span className="text-xs font-semibold text-[var(--accent-dark)]">
+                  <span className="store-status">
                     {t("Đang ưu tiên")}
                   </span>
                 )}
@@ -162,12 +167,12 @@ export function StoreDetails({
               <p className="forecast-time mt-2">
                 {formatVnClock(hit.timing.preOrder.readyAtUtcSec)}
               </p>
-              <p className="text-xs text-emerald-900">
+              <p className="text-xs text-[var(--muted)]">
                 {t("Tổng thời gian:", "Total time:")} {formatDuration(hit.timing.preOrder.totalSec, t)}
               </p>
-              <dl className="mt-2.5 space-y-1 border-t border-emerald-200/80 pt-2 text-xs text-emerald-950">
+              <dl className="mt-2.5 space-y-1 border-t border-[var(--line)] pt-2 text-xs">
                 <div className="flex justify-between gap-2">
-                  <dt className="text-emerald-800">{t("Gợi ý xuất phát")}</dt>
+                  <dt className="text-[var(--muted)]">{t("Gợi ý xuất phát")}</dt>
                   <dd className="text-right font-semibold tabular-nums">
                     {hit.timing.preOrder.leaveInSec <= 0
                       ? t("Xuất phát ngay")
@@ -175,25 +180,25 @@ export function StoreDetails({
                   </dd>
                 </div>
                 <div className="flex justify-between gap-2">
-                  <dt className="text-emerald-800">{t("Bếp sẵn sàng sau")}</dt>
+                  <dt className="text-[var(--muted)]">{t("Bếp sẵn sàng sau")}</dt>
                   <dd className="font-medium tabular-nums">
                     {formatDuration(hit.timing.preOrder.kitchenReadySec, t)}
                   </dd>
                 </div>
                 <div className="flex justify-between gap-2">
-                  <dt className="text-emerald-800">{t("Chờ nếu đi đúng giờ")}</dt>
+                  <dt className="text-[var(--muted)]">{t("Chờ nếu đi đúng giờ")}</dt>
                   <dd className="font-semibold tabular-nums">{t("0 phút")}</dd>
                 </div>
                 {hit.timing.preOrder.waitIfLeaveNowSec > 0 && (
                   <div className="flex justify-between gap-2">
-                    <dt className="text-emerald-800">{t("Chờ nếu đi ngay")}</dt>
+                    <dt className="text-[var(--muted)]">{t("Chờ nếu đi ngay")}</dt>
                     <dd className="tabular-nums">
                       {formatDuration(hit.timing.preOrder.waitIfLeaveNowSec, t)}
                     </dd>
                   </div>
                 )}
                 <div className="flex justify-between gap-2">
-                  <dt className="text-emerald-800">{t("Trao món cuối")}</dt>
+                  <dt className="text-[var(--muted)]">{t("Trao món cuối")}</dt>
                   <dd className="tabular-nums">{formatDuration(hit.timing.finalHandoffSec, t)}</dd>
                 </div>
               </dl>
@@ -208,7 +213,7 @@ export function StoreDetails({
                   {t("Đến quán mới gọi")}
                 </p>
                 {orderMode === 'walk_in' && (
-                  <span className="text-xs font-semibold text-[var(--accent-dark)]">
+                  <span className="store-status">
                     {t("Đang ưu tiên")}
                   </span>
                 )}
@@ -270,13 +275,7 @@ export function StoreDetails({
 
               <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <div
-                  className={`rounded-lg border px-2.5 py-2 text-xs ${
-                    deadline.preOrder.onTime === true
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
-                      : deadline.preOrder.onTime === false
-                        ? 'border-rose-200 bg-rose-50 text-rose-950'
-                        : 'border-slate-200 bg-white text-slate-700'
-                  }`}
+                  className="forecast-option text-xs"
                 >
                   <p className="text-[11px] font-semibold">{t("Đặt trước ngay")}</p>
                   <p className="mt-0.5 font-bold">{deadline.preOrder.label}</p>
@@ -288,13 +287,7 @@ export function StoreDetails({
                 </div>
 
                 <div
-                  className={`rounded-lg border px-2.5 py-2 text-xs ${
-                    deadline.walkIn.onTime === true
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
-                      : deadline.walkIn.onTime === false
-                        ? 'border-rose-200 bg-rose-50 text-rose-950'
-                        : 'border-slate-200 bg-white text-slate-700'
-                  }`}
+                  className="forecast-option text-xs"
                 >
                   <p className="text-[11px] font-semibold">{t("Đến quán mới gọi")}</p>
                   <p className="mt-0.5 font-bold">{deadline.walkIn.label}</p>
@@ -307,7 +300,7 @@ export function StoreDetails({
               </div>
 
               {deadline.preOrderSavesDeadline && (
-                <p className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50/90 px-2.5 py-1.5 text-xs font-medium text-emerald-900">
+                <p className="store-reason">
                   {t("Đặt trước giúp bạn kịp giờ về lớp trong khi đến quán mới gọi sẽ trễ.")}
                 </p>
               )}
@@ -320,7 +313,7 @@ export function StoreDetails({
           <div className="flex flex-wrap items-center gap-2">
             {unavailableInfo && (
               <span
-                className={`inline-flex rounded-full border px-2.5 py-0.5 text-xs font-semibold ${unavailableInfo.className}`}
+                className="store-status"
               >
                 {t(unavailableInfo.badge)}
               </span>
@@ -354,14 +347,14 @@ export function StoreDetails({
               <li
                 key={item.item}
                 className={`flex items-start justify-between gap-3 py-2.5 first:pt-0 last:pb-0 ${
-                  isHighlighted ? '-mx-2 rounded-lg bg-red-50/60 px-2' : ''
+                  isHighlighted ? 'font-semibold' : ''
                 }`}
               >
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="text-sm font-semibold">{item.name}</span>
                     {isHighlighted && (
-                      <span className="text-xs font-semibold text-[var(--accent-dark)]">
+                      <span className="store-status">
                         {t("Đang khớp")}
                       </span>
                     )}

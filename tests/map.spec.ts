@@ -8,7 +8,7 @@ const TINY_PNG = Buffer.from(
 )
 
 test.beforeEach(async ({ page }) => {
-  await page.clock.setFixedTime(new Date('2026-12-21T12:15:00Z'))
+  await page.clock.install({ time: new Date('2026-12-21T12:15:00Z') })
   await page.route('https://tile.openstreetmap.org/**', (route) =>
     route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG }),
   )
@@ -19,7 +19,7 @@ test('shows 20 real pins, routes to the same place as the list and keeps filters
   const search = page.getByRole('searchbox', { name: 'Tìm món hoặc quán' })
   await search.fill('kombo')
   const card = page.getByTestId('store-card-osm-way-708550660')
-  await card.getByRole('button', { name: 'Xem đường đi' }).click()
+  await card.getByRole('button', { name: 'Bản đồ' }).click()
 
   await expect(page.locator('[data-testid^="map-store-marker-"]')).toHaveCount(20)
   await expect(page.locator('.leaflet-overlay-pane path')).toHaveCount(2)
@@ -27,14 +27,14 @@ test('shows 20 real pins, routes to the same place as the list and keeps filters
   await expect(page.locator('.leaflet-control-attribution')).toContainText('OpenStreetMap')
   await expect(page.getByRole('button', { name: 'Quán mô phỏng' })).toHaveCount(0)
 
-  await page.getByTestId('view-list').click()
+  await page.getByRole('dialog', { name: 'Bản đồ các quán' }).getByRole('button', { name: 'Quay lại' }).click()
   await expect(search).toHaveValue('kombo')
   await expect(card).toBeVisible()
 })
 
 test('keeps keyboard focus when a pin is selected and keeps the zoom on clock updates', async ({ page }) => {
   await page.goto('/')
-  await page.getByTestId('view-map').click()
+  await page.getByRole('button', { name: 'Mở bản đồ tất cả quán' }).click()
   const pin = page.getByTestId('map-store-marker-osm-way-708550660')
   await pin.focus()
   await page.keyboard.press('Enter')
@@ -52,8 +52,29 @@ test('keeps keyboard focus when a pin is selected and keeps the zoom on clock up
   await page.locator('.leaflet-control-zoom-out').click()
   const zoomed = await gap()
   expect(zoomed).toBeLessThan(before * 0.65)
-  await page.getByRole('searchbox').fill('kombo')
+  await page.clock.fastForward(30_000)
   expect(await gap()).toBeCloseTo(zoomed, 0)
+})
+
+test('opens an all-places map at full viewport size and searching returns to the list', async ({ page }) => {
+  await page.goto('/')
+  const search = page.getByRole('searchbox')
+  await search.fill('kombo')
+  const cards = page.locator('[data-testid^="store-card-"]')
+  await expect(cards).toHaveCount(1)
+  await page.getByRole('button', { name: 'Mở bản đồ tất cả quán' }).click()
+
+  const map = page.getByRole('dialog', { name: 'Bản đồ các quán' })
+  await expect(map).toBeVisible()
+  expect(await map.boundingBox()).toMatchObject({ x: 0, y: 0, width: 360, height: 800 })
+  await expect(map.locator('[data-testid^="map-store-marker-"]')).toHaveCount(20)
+  await map.getByRole('searchbox').fill('highlands')
+
+  await expect(map).toHaveCount(0)
+  await expect(search).toHaveValue('highlands')
+  await expect(search).toBeFocused()
+  await expect(cards).toHaveCount(1)
+  await expect(cards.first()).toContainText('Highlands Coffee')
 })
 
 test('ignores a pending GPS response after the origin is set manually', async ({ page }) => {
