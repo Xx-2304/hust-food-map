@@ -1,4 +1,4 @@
-"""Export normalized public 10-store HUST discovery dataset without individual orders."""
+"""Export the original demo fixture for local replay."""
 
 import json
 import sqlite3
@@ -86,7 +86,7 @@ def export(db: sqlite3.Connection, path: Path) -> None:
 def main() -> None:
     """Build the demo SQLite database and export the public discovery JSON."""
     db_path = ROOT / "data" / "demo.sqlite3"
-    out_path = ROOT / "public" / "data" / "discovery.json"
+    out_path = ROOT / "data" / "replay" / "discovery.json"
     build(db_path, seed=42)
     with closing(sqlite3.connect(db_path)) as con:
         export(con, out_path)

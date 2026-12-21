@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import discoveryJson from '../../public/data/discovery.json'
+import discoveryJson from '../../tests/fixtures/demo-discovery.json'
 import type { DiscoveryDataset, PathEdge } from '../discovery/types'
 import { nearestOrigin, route } from './route'
 

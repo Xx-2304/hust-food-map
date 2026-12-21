@@ -1,3 +1,5 @@
+import { useI18n } from '../i18n'
+import type { Translate } from '../translations'
 import { useEffect, useMemo, useRef } from 'react'
 import L from 'leaflet'
 import type { DeadlineResult } from '../discovery/deadline'
@@ -10,23 +12,19 @@ import {
 import type {
   CampusNode,
   DiscoveryDataset,
-  LoadLevel,
+  FoodGroup,
+  Store,
+  StoreActivity,
   RankResult,
   StoreHit,
   UnavailableStore,
 } from '../discovery/types'
+import { StoreActivitySummary } from '../discovery/StoreActivitySummary'
 import { route } from './route'
 
 const HUST_CENTER: L.LatLngExpression = [21.0049, 105.8448]
 const DEFAULT_ZOOM = 16
 const OSM_TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
-
-const LOAD_COLOR: Record<LoadLevel, string> = {
-  low: '#059669',
-  medium: '#d97706',
-  high: '#dc2626',
-  closed: '#71717a',
-}
 
 export interface MapViewProps {
   data: DiscoveryDataset
@@ -34,93 +32,61 @@ export interface MapViewProps {
   origin: string
   originLabel: string
   result: RankResult
+  activityByStore: Map<string, StoreActivity>
   selectedStoreId: string | null
   deadlineByStore?: Map<string, DeadlineResult>
   nextClassLabel?: string
   onSelectStore: (storeId: string | null) => void
   onOpenDetails: (storeId: string) => void
-  onBackToList: () => void
 }
 
-function makeOriginMarkerElement(label: string): HTMLButtonElement {
-  const btn = document.createElement('button')
-  btn.type = 'button'
-  btn.dataset.testid = 'map-origin-marker'
-  btn.setAttribute('aria-label', `Điểm xuất phát: ${label}`)
-  btn.style.cssText = [
-    'display:inline-flex',
-    'align-items:center',
-    'gap:4px',
-    'transform:translate(-50%,-50%)',
-    'white-space:nowrap',
-    'border-radius:9999px',
-    'border:2px solid #ffffff',
-    'background:#0f172a',
-    'color:#ffffff',
-    'padding:3px 8px',
-    'font-size:11px',
-    'font-weight:700',
-    'line-height:1.1',
-    'box-shadow:0 2px 6px rgba(15,23,42,0.35)',
-    'cursor:default',
-  ].join(';')
-
-  const dot = document.createElement('span')
-  dot.setAttribute('aria-hidden', 'true')
-  dot.style.cssText =
-    'display:inline-block;width:7px;height:7px;border-radius:9999px;background:#f87171;'
-
-  const text = document.createElement('span')
-  text.textContent = 'Xuất phát'
-
-  btn.append(dot, text)
-  L.DomEvent.disableClickPropagation(btn)
-  return btn
+function makeOriginMarkerElement(label: string, t: Translate): HTMLSpanElement {
+  const marker = document.createElement('span')
+  marker.dataset.testid = 'map-origin-marker'
+  marker.className = 'map-origin-pin'
+  marker.setAttribute('role', 'img')
+  marker.setAttribute('aria-label', `${t('Điểm xuất phát')}: ${label}`)
+  marker.textContent = '+'
+  return marker
 }
 
 interface StoreMarkerEntry {
   marker: L.Marker
   btn: HTMLButtonElement
-  dot: HTMLSpanElement
-  status: HTMLSpanElement
 }
 
-function createStoreMarkerEntry(storeId: string, onClick: () => void): StoreMarkerEntry {
+const FOOD_MARKS: Record<FoodGroup, string> = {
+  rice: 'M4 12h16a8 8 0 0 1-16 0Zm5 8h6M6 12a6 6 0 0 1 12 0m-8-4 2-2m1 4 2-2',
+  noodles: 'M4 12h16a8 8 0 0 1-16 0Zm5 8h6M9 12c-2-2 2-3 0-5m4 5c-2-2 2-3 0-5m3 1 4-4m-5 2 3-3',
+  street: 'M7 19a4 4 0 0 1-3-7l8-8a4 4 0 1 1 6 6l-8 8a4 4 0 0 1-3 1Zm2-11 3 3m0-6 3 3m-9 3 3 3',
+  drinks: 'M4 8h12v6a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4Zm12 1h2a2.5 2.5 0 0 1 0 5h-2M3 21h15M8 4h5',
+}
+
+function makeFoodMark(group: FoodGroup) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('aria-hidden', 'true')
+  svg.setAttribute('fill', 'none')
+  svg.setAttribute('stroke', 'currentColor')
+  svg.setAttribute('stroke-width', '1.7')
+  svg.setAttribute('stroke-linecap', 'round')
+  svg.setAttribute('stroke-linejoin', 'round')
+  const path = document.createElementNS(svg.namespaceURI, 'path')
+  path.setAttribute('d', FOOD_MARKS[group])
+  svg.append(path)
+  return svg
+}
+
+function createStoreMarkerEntry(store: Store, onClick: () => void): StoreMarkerEntry {
   const btn = document.createElement('button')
   btn.type = 'button'
-  btn.dataset.testid = `map-store-marker-${storeId}`
-  btn.style.cssText = [
-    'display:inline-flex',
-    'align-items:center',
-    'gap:4px',
-    'transform:translate(-50%,-50%)',
-    'white-space:nowrap',
-    'border-radius:9999px',
-    'color:#0f172a',
-    'padding:3px 7px',
-    'font-size:10px',
-    'font-weight:700',
-    'line-height:1.15',
-    'cursor:pointer',
-  ].join(';')
-
-  const dot = document.createElement('span')
-  dot.setAttribute('aria-hidden', 'true')
-  dot.style.cssText =
-    'display:inline-block;width:7px;height:7px;border-radius:9999px;flex-shrink:0;'
-
-  const code = document.createElement('span')
-  code.textContent = storeId
-
-  const status = document.createElement('span')
-  status.style.cssText = 'font-weight:600;font-size:9px;'
-
-  btn.append(dot, code, status)
+  btn.dataset.testid = `map-store-marker-${store.store}`
+  btn.className = 'map-store-pin'
+  const group = store.food_group ?? (store.store_type === 'Quán cà phê' ? 'drinks' : 'rice')
+  btn.dataset.foodGroup = group
+  btn.append(makeFoodMark(group))
   L.DomEvent.disableClickPropagation(btn)
-  btn.addEventListener('click', (ev) => {
-    ev.stopPropagation()
-    onClick()
-  })
+  btn.addEventListener('click', onClick)
 
   const icon = L.divIcon({
     className: 'hust-map-pin',
@@ -128,42 +94,21 @@ function createStoreMarkerEntry(storeId: string, onClick: () => void): StoreMark
     iconSize: [0, 0],
     iconAnchor: [0, 0],
   })
-
-  const marker = L.marker(HUST_CENTER, { icon, keyboard: false })
-  return { marker, btn, dot, status }
+  return { marker: L.marker(HUST_CENTER, { icon, keyboard: false }), btn }
 }
 
 function applyStoreMarkerState(
   entry: StoreMarkerEntry,
-  params: {
-    storeName: string
-    dotColor: string
-    statusText: string
-    isHit: boolean
-    isSelected: boolean
-    walkMeters: number | null
-  },
+  params: { storeName: string; statusText: string; isHit: boolean; isSelected: boolean; walkMeters: number | null },
+  t: Translate,
 ): void {
-  const { storeName, dotColor, statusText, isHit, isSelected, walkMeters } = params
-  const { marker, btn, dot, status } = entry
-
+  const { storeName, statusText, isHit, isSelected, walkMeters } = params
+  const { marker, btn } = entry
   btn.setAttribute('aria-pressed', String(isSelected))
-  btn.setAttribute(
-    'aria-label',
-    `${storeName} (${statusText})${walkMeters !== null ? ` – cách ${walkMeters} m` : ''}`,
-  )
-
-  const borderColor = isSelected ? '#b91c1c' : isHit ? dotColor : '#94a3b8'
-  btn.style.border = `${isSelected ? '2.5px' : '1.5px'} solid ${borderColor}`
-  btn.style.background = isSelected ? '#fef2f2' : '#ffffff'
-  btn.style.boxShadow = isSelected
-    ? '0 0 0 3px rgba(185,28,28,0.28), 0 3px 8px rgba(15,23,42,0.28)'
-    : '0 1px 4px rgba(15,23,42,0.22)'
-  btn.style.opacity = isHit || isSelected ? '1' : '0.82'
-
-  dot.style.background = dotColor
-  status.textContent = statusText
-  status.style.color = isHit ? '#334155' : '#64748b'
+  btn.dataset.match = String(isHit)
+  btn.title = storeName
+  const distance = walkMeters === null ? '' : t(` – cách ${walkMeters} m`, ` – ${walkMeters} m away`)
+  btn.setAttribute('aria-label', `${storeName} (${statusText})${distance}`)
   marker.setZIndexOffset(isSelected ? 1000 : isHit ? 500 : 100)
 }
 
@@ -173,13 +118,14 @@ export function MapView({
   origin,
   originLabel,
   result,
+  activityByStore,
   selectedStoreId,
   deadlineByStore,
   nextClassLabel,
   onSelectStore,
   onOpenDetails,
-  onBackToList,
 }: MapViewProps) {
+  const { t } = useI18n()
   const containerRef = useRef<HTMLDivElement | null>(null)
   const mapRef = useRef<L.Map | null>(null)
   const routeLayerRef = useRef<L.LayerGroup | null>(null)
@@ -235,10 +181,11 @@ export function MapView({
       center: HUST_CENTER,
       zoom: DEFAULT_ZOOM,
       zoomControl: true,
+      zoomAnimation: false,
     })
 
     L.tileLayer(OSM_TILE_URL, {
-      attribution: '© OpenStreetMap contributors',
+      attribution: '<a href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</a>',
       maxZoom: 19,
     }).addTo(map)
 
@@ -251,12 +198,19 @@ export function MapView({
     storesLayerRef.current = storesLayer
     originLayerRef.current = originLayer
 
-    const resizeTimer = window.setTimeout(() => {
-      map.invalidateSize()
-    }, 0)
+    const places = data.stores.flatMap((store): L.LatLngTuple[] => {
+      const point = nodesById.get(store.node)
+      return point ? [[point.lat, point.lng]] : []
+    })
+    if (places.length > 0) {
+      map.fitBounds(L.latLngBounds(places), { padding: [28, 32], maxZoom: 17, animate: false })
+    }
+
+    const observer = new ResizeObserver(() => map.invalidateSize({ pan: false }))
+    observer.observe(container)
 
     return () => {
-      window.clearTimeout(resizeTimer)
+      observer.disconnect()
       map.remove()
       mapRef.current = null
       routeLayerRef.current = null
@@ -264,7 +218,7 @@ export function MapView({
       storeMarkersRef.current.clear()
       originLayerRef.current = null
     }
-  }, [])
+  }, [data.stores, nodesById])
 
   // Render origin marker.
   useEffect(() => {
@@ -277,7 +231,7 @@ export function MapView({
 
     const icon = L.divIcon({
       className: 'hust-map-pin',
-      html: makeOriginMarkerElement(originLabel),
+      html: makeOriginMarkerElement(originLabel, t),
       iconSize: [0, 0],
       iconAnchor: [0, 0],
     })
@@ -286,9 +240,9 @@ export function MapView({
       interactive: false,
       zIndexOffset: 900,
     }).addTo(layer)
-  }, [nodesById, origin, originLabel])
+  }, [nodesById, origin, originLabel, t])
 
-  // Keep all 10 store markers mounted and update style/ARIA in place so keyboard focus persists.
+  // Keep store markers mounted and update style/ARIA in place so keyboard focus persists.
   useEffect(() => {
     const layer = storesLayerRef.current
     if (!layer) return
@@ -304,28 +258,22 @@ export function MapView({
       const unavailable = unavailableByStore.get(store.store)
       const isSelected = store.store === selectedStoreId
 
-      let dotColor = '#64748b'
-      let statusText = 'Ngoài lọc'
+      let statusText = t("Ngoài lọc")
       let walkMeters: number | null = null
 
       if (hit) {
-        dotColor = LOAD_COLOR[hit.loadLevel]
-        statusText = LOAD_META[hit.loadLevel].label
+        statusText = t(LOAD_META[hit.loadLevel].label)
         walkMeters = hit.walk.meters
       } else if (unavailable) {
-        dotColor =
-          unavailable.reason === 'closed' ||
-          unavailable.reason === 'outside_hours' ||
-          unavailable.reason === 'missing_snapshot'
-            ? LOAD_COLOR.closed
-            : LOAD_COLOR[unavailable.loadLevel]
-        statusText = UNAVAILABLE_META[unavailable.reason].badge
+        statusText = unavailable.reason === 'outside_hours'
+          ? t('Ngoài giờ dự báo', 'Outside forecast hours')
+          : t(UNAVAILABLE_META[unavailable.reason].badge)
         walkMeters = unavailable.walk?.meters ?? null
       }
 
       let entry = markerMap.get(store.store)
       if (!entry) {
-        entry = createStoreMarkerEntry(store.store, () => onSelectStoreRef.current(store.store))
+        entry = createStoreMarkerEntry(store, () => onSelectStoreRef.current(store.store))
         entry.marker.setLatLng([storeNode.lat, storeNode.lng])
         entry.marker.addTo(layer)
         markerMap.set(store.store, entry)
@@ -335,12 +283,11 @@ export function MapView({
 
       applyStoreMarkerState(entry, {
         storeName: store.name,
-        dotColor,
         statusText,
         isHit: Boolean(hit),
         isSelected,
         walkMeters,
-      })
+      }, t)
     }
 
     for (const [id, entry] of markerMap.entries()) {
@@ -349,7 +296,7 @@ export function MapView({
         markerMap.delete(id)
       }
     }
-  }, [data.stores, nodesById, hitByStore, unavailableByStore, selectedStoreId])
+  }, [data.stores, nodesById, hitByStore, unavailableByStore, selectedStoreId, t])
 
   // Draw walking polyline along Walk.nodes and fit bounds only when the actual route path changes.
   useEffect(() => {
@@ -366,6 +313,7 @@ export function MapView({
       if (node) coords.push([node.lat, node.lng])
     }
 
+    map.invalidateSize({ pan: false })
     if (coords.length >= 2) {
       L.polyline(coords, {
         color: '#ffffff',
@@ -385,186 +333,102 @@ export function MapView({
         interactive: false,
       }).addTo(layer)
 
-      map.fitBounds(routeLine.getBounds(), { padding: [46, 46], maxZoom: 18 })
+      map.fitBounds(routeLine.getBounds(), { padding: [46, 46], maxZoom: 18, animate: false })
     } else if (coords.length === 1) {
-      map.setView(coords[0], 17)
+      map.setView(coords[0], 17, { animate: false })
     }
   }, [nodesById, selectedRouteKey])
 
   return (
     <section
-      aria-label="Bản đồ OpenStreetMap"
+      aria-label={t("Bản đồ OpenStreetMap")}
       data-testid="osm-map-section"
-      className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs"
+      className="map-panel"
     >
-      {/* Fixed banner + compact color/text legend */}
-      <div className="border-b border-slate-200 bg-slate-50 px-3 py-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 text-[11px] font-bold text-red-900">
-            Bản đồ OpenStreetMap · 10 quán giả lập
-          </span>
-          <span className="text-[11px] text-slate-500">
-            Khớp lọc: <strong className="tabular-nums text-slate-800">{result.hits.length}</strong>/10 quán
-          </span>
-        </div>
-
-        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] font-medium text-slate-600">
-          <span className="inline-flex items-center gap-1">
-            <span className="h-2 w-2 rounded-full bg-emerald-600" aria-hidden="true" />
-            Thoáng
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="h-2 w-2 rounded-full bg-amber-600" aria-hidden="true" />
-            Vừa phải
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="h-2 w-2 rounded-full bg-red-600" aria-hidden="true" />
-            Đông
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="h-2 w-2 rounded-full bg-zinc-500" aria-hidden="true" />
-            Đóng cửa
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="h-2 w-2 rounded-full bg-slate-500" aria-hidden="true" />
-            Ngoài lọc
-          </span>
-        </div>
-      </div>
-
-      {/* Real Leaflet OpenStreetMap container */}
       <div
         ref={containerRef}
-        className="relative z-0 h-[380px] w-full sm:h-[440px]"
-        aria-label="Khung bản đồ tương tác khu vực Bách khoa"
+        className="map-canvas"
+        aria-label={t("Khung bản đồ tương tác khu vực Bách khoa")}
       />
 
       {/* Accessible route summary & action panel */}
       {selectedStore ? (
         <div
           data-testid="route-preview"
-          className="border-t border-sky-200 bg-sky-50/70 p-3 text-sm text-slate-900"
+          className="map-route text-sm"
         >
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div className="min-w-0">
-              <p className="text-xs font-semibold uppercase tracking-wide text-sky-900">
-                Lộ trình đi bộ từ {originLabel}
-              </p>
-              <h2 className="mt-0.5 text-base font-bold text-slate-900">
-                {selectedStore.name}{' '}
-                <span className="font-mono text-xs font-semibold text-slate-500">
-                  ({selectedStore.store})
+          <div className="map-route-details">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className="field-label">
+                  {t('Lộ trình đi bộ từ', 'Walking route from')} {originLabel}
+                </p>
+                <h2 className="store-title">{selectedStore.name}</h2>
+                {selectedStore.address && <p className="store-distance">{selectedStore.address}</p>}
+              </div>
+              {selectedWalk && (
+                <span className="store-price">
+                  {selectedWalk.meters} m · ~{formatDuration(selectedWalk.walkSec, t)}
                 </span>
-              </h2>
+              )}
             </div>
-            {selectedWalk && (
-              <span className="shrink-0 rounded-full border border-sky-300 bg-white px-2.5 py-0.5 text-xs font-bold tabular-nums text-sky-950">
-                {selectedWalk.meters} m · ~{formatDuration(selectedWalk.walkSec)}
-              </span>
+
+            {!selectedWalk && (
+              <p className="mt-1.5 text-sm">
+                {t('Chưa có tuyến đi bộ.', 'Walking route unavailable.')}
+              </p>
             )}
+
+            <StoreActivitySummary activity={activityByStore.get(selectedStore.store)} />
+
+            {selectedHit && (
+              <div className="mt-2 forecast-grid text-xs">
+                <div className="forecast-option">
+                  <span className="block forecast-label">
+                    {t("Đặt trước ngay")}
+                  </span>
+                  <span className="block font-bold tabular-nums">
+                    {t("Nhận", "Ready at")} {formatVnClock(selectedHit.timing.preOrder.readyAtUtcSec)}
+                  </span>
+                </div>
+                <div className="forecast-option">
+                  <span className="block forecast-label">
+                    {t("Gọi tại quán")}
+                  </span>
+                  <span className="block font-bold tabular-nums">
+                    {t("Nhận", "Ready at")} {formatVnClock(selectedHit.timing.walkIn.readyAtUtcSec)}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {selectedDeadline && (
+              <div className="deadline-verdicts">
+                <span>{t('Kịp giờ học')} {nextClassLabel ?? ''}:</span>
+                <span className="deadline-verdict">{t('Đặt trước')}: {selectedDeadline.preOrder.label}</span>
+                <span className="deadline-verdict">{t('Gọi tại quán')}: {selectedDeadline.walkIn.label}</span>
+              </div>
+            )}
+
           </div>
-
-          {selectedWalk ? (
-            <p className="mt-1.5 text-xs leading-relaxed text-slate-700">
-              {selectedWalk.nodes
-                .map((nodeId) => nodesById.get(nodeId)?.label ?? nodeId)
-                .join(' → ')}
-            </p>
-          ) : (
-            <p className="mt-1.5 text-xs font-medium text-amber-900">
-              Hiện chưa tìm thấy đường đi bộ nối từ {originLabel} đến {selectedStore.name}.
-            </p>
-          )}
-
-          {selectedHit && (
-            <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
-              <div className="rounded-lg border border-emerald-200 bg-emerald-50/80 px-2 py-1.5">
-                <span className="block text-[10px] font-semibold text-emerald-900">
-                  Đặt trước ngay
-                </span>
-                <span className="font-bold tabular-nums text-emerald-950">
-                  Nhận {formatVnClock(selectedHit.timing.preOrder.readyAtUtcSec)}
-                </span>
-              </div>
-              <div className="rounded-lg border border-slate-200 bg-white px-2 py-1.5">
-                <span className="block text-[10px] font-semibold text-slate-700">
-                  Đến quán mới gọi
-                </span>
-                <span className="font-bold tabular-nums text-slate-900">
-                  Nhận {formatVnClock(selectedHit.timing.walkIn.readyAtUtcSec)}
-                </span>
-              </div>
-            </div>
-          )}
-
-          {selectedDeadline && (
-            <div className="mt-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-[11px]">
-              <p className="font-semibold text-slate-700">
-                Về lớp {nextClassLabel ?? ''}:
-              </p>
-              <div className="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums">
-                <span
-                  className={
-                    selectedDeadline.preOrder.onTime === true
-                      ? 'font-semibold text-emerald-800'
-                      : selectedDeadline.preOrder.onTime === false
-                        ? 'font-semibold text-rose-700'
-                        : 'text-slate-600'
-                  }
-                >
-                  Đặt trước: {selectedDeadline.preOrder.label}
-                </span>
-                <span
-                  className={
-                    selectedDeadline.walkIn.onTime === true
-                      ? 'font-semibold text-emerald-800'
-                      : selectedDeadline.walkIn.onTime === false
-                        ? 'font-semibold text-rose-700'
-                        : 'text-slate-600'
-                  }
-                >
-                  Đến quán: {selectedDeadline.walkIn.label}
-                </span>
-              </div>
-            </div>
-          )}
-
-          <div className="mt-2.5 flex flex-wrap gap-2">
+          <div className="map-actions">
             <button
               type="button"
               onClick={() => onOpenDetails(selectedStore.store)}
-              className="rounded-xl bg-red-700 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-red-800 active:bg-red-900"
+              className="ui-button ui-button-primary"
             >
-              Chi tiết &amp; thực đơn
-            </button>
-            <button
-              type="button"
-              onClick={onBackToList}
-              className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-50"
-            >
-              Quay lại danh sách
+              {t("Chi tiết & thực đơn")}
             </button>
             <button
               type="button"
               onClick={() => onSelectStore(null)}
-              className="rounded-xl border border-slate-200 bg-slate-100 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-200"
+              className="ui-button ui-button-secondary"
             >
-              Bỏ chọn
+              {t("Bỏ chọn")}
             </button>
           </div>
         </div>
-      ) : (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-600">
-          <span>Bấm vào ghim quán trên bản đồ để xem lộ trình đi bộ (tốc độ 1,2 m/s).</span>
-          <button
-            type="button"
-            onClick={onBackToList}
-            className="shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-          >
-            Quay lại danh sách
-          </button>
-        </div>
-      )}
+      ) : null}
     </section>
   )
 }

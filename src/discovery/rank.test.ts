@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import discoveryJson from '../../public/data/discovery.json'
-import waitJson from '../../public/data/wait.json'
+import discoveryJson from '../../tests/fixtures/demo-discovery.json'
+import waitJson from '../../tests/fixtures/demo-wait.json'
 import { rank } from './rank'
 import type { DiscoveryDataset, Filter, OrderMode, WaitTable } from './types'
 
