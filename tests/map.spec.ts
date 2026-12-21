@@ -77,6 +77,22 @@ test('opens an all-places map at full viewport size and searching returns to the
   await expect(cards.first()).toContainText('Highlands Coffee')
 })
 
+test('uses browser geolocation to select the nearest campus starting point', async ({ page, context }) => {
+  await context.grantPermissions(['geolocation'])
+  await context.setGeolocation({ latitude: 21.004773, longitude: 105.845011, accuracy: 10 })
+  await page.goto('/')
+  const start = page.getByLabel('Điểm xuất phát', { exact: true })
+  await start.selectOption('C1')
+  await page.getByTestId('use-gps-btn').click()
+  await expect(start).toHaveValue('D3')
+  await expect(page.getByTestId('gps-status')).toContainText('Đã chọn điểm xuất phát gần bạn')
+
+  await context.setGeolocation({ latitude: 20.95, longitude: 105.8, accuracy: 10 })
+  await page.getByTestId('use-gps-btn').click()
+  await expect(page.getByTestId('gps-status')).toContainText('ngoài khu vực Bách khoa')
+  await expect(start).toHaveValue('D3')
+})
+
 test('ignores a pending GPS response after the origin is set manually', async ({ page }) => {
   await page.addInitScript(() => {
     const browser = window as Window & { gpsCallback?: PositionCallback }

@@ -54,6 +54,22 @@ test('shows no matches and allows relaxing a budget constraint', async ({ page }
   await expect(page.locator('[data-testid^="store-card-"]')).toHaveCount(20)
 })
 
+test('applies filter panel changes only after confirmation', async ({ page }) => {
+  await page.goto('/')
+  const cards = page.locator('[data-testid^="store-card-"]')
+  await expect(cards).toHaveCount(20)
+  await page.getByRole('button', { name: 'Bộ lọc', exact: true }).click()
+  const distance = page.getByLabel('Khoảng cách tối đa')
+  await distance.selectOption('150')
+  await expect(cards).toHaveCount(20)
+  await page.getByRole('button', { name: 'Áp dụng bộ lọc' }).click()
+  await expect(distance).toBeHidden()
+  await expect(page.getByRole('button', { name: 'Bộ lọc 1 đang bật' })).toBeFocused()
+  expect(await cards.count()).toBeLessThan(20)
+  await page.getByRole('button', { name: 'Bộ lọc 1 đang bật' }).click()
+  await expect(distance).toHaveValue('150')
+})
+
 test('has a settings gear and remembers the selected language after reload', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByRole('img', { name: 'HUST' })).toBeVisible()
