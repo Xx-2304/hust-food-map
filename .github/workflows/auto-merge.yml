@@ -1,0 +1,93 @@
+name: Auto Merge
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  merge:
+    name: Auto-merge trusted PR
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Merge pull request
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const ALLOWED_AUTHORS = new Set([
+              'vincentlalo-long',
+              'xx-2304',
+            ])
+
+            const { owner, repo } = context.repo
+            const run = context.payload.workflow_run
+            const headSha = run.head_sha
+
+            // Match open PRs targeting main by head SHA so fork PRs work reliably
+            // even when workflow_run.pull_requests is empty.
+            const prs = await github.paginate(github.rest.pulls.list, {
+              owner,
+              repo,
+              state: 'open',
+              base: 'main',
+              per_page: 100,
+            })
+
+            const candidate = prs.find((p) => p.head.sha === headSha)
+            if (!candidate) {
+              core.info(`No open PR targeting main matches head SHA ${headSha}. Skipping.`)
+              return
+            }
+
+            let { data: pr } = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: candidate.number,
+            })
+
+            if (pr.mergeable === null) {
+              await new Promise((resolve) => setTimeout(resolve, 3000))
+              ;({ data: pr } = await github.rest.pulls.get({
+                owner,
+                repo,
+                pull_number: candidate.number,
+              }))
+            }
+
+            const author = (pr.user?.login || '').toLowerCase()
+            if (!ALLOWED_AUTHORS.has(author)) {
+              core.info(`PR #${pr.number} author "${pr.user?.login}" is not in allowed auto-merge list. Skipping.`)
+              return
+            }
+
+            if (pr.draft) {
+              core.info(`PR #${pr.number} is a draft. Skipping auto-merge.`)
+              return
+            }
+
+            if (pr.state !== 'open' || pr.head.sha !== headSha) {
+              core.info(`PR #${pr.number} state or HEAD changed while CI ran. Skipping.`)
+              return
+            }
+
+            if (pr.mergeable === false) {
+              core.warning(`PR #${pr.number} has merge conflicts and cannot be auto-merged.`)
+              return
+            }
+
+            await github.rest.pulls.merge({
+              owner,
+              repo,
+              pull_number: pr.number,
+              sha: headSha,
+              merge_method: 'merge',
+            })
+
+            core.info(`Successfully auto-merged PR #${pr.number} (${headSha}) into main.`)
