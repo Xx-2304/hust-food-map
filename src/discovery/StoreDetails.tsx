@@ -1,3 +1,4 @@
+import type { DeadlineResult } from './deadline'
 import {
   LOAD_META,
   TREND_META,
@@ -26,6 +27,9 @@ export interface StoreDetailsProps {
   nodesById?: Map<string, CampusNode>
   soldOutIds?: Set<string>
   routePreviewOpen?: boolean
+  deadline?: DeadlineResult | null
+  nextClassLabel?: string
+  backLabel?: string
   onBack: () => void
   onShowRoute: () => void
 }
@@ -41,6 +45,9 @@ export function StoreDetails({
   nodesById,
   soldOutIds,
   routePreviewOpen = false,
+  deadline = null,
+  nextClassLabel = 'Lớp tiếp theo',
+  backLabel = 'Quay lại danh sách',
   onBack,
   onShowRoute,
 }: StoreDetailsProps) {
@@ -59,7 +66,7 @@ export function StoreDetails({
         className="inline-flex items-center gap-1.5 rounded-full border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-slate-700 shadow-xs transition hover:border-slate-400 hover:bg-slate-50 active:bg-slate-100"
       >
         <span aria-hidden="true">←</span>
-        <span>Quay lại danh sách</span>
+        <span>{backLabel}</span>
       </button>
 
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
@@ -131,10 +138,7 @@ export function StoreDetails({
                     .map((nodeId) => nodesById?.get(nodeId)?.label ?? nodeId)
                     .join(' → ')}
                 </p>
-                <p className="text-xs text-sky-800">
-                  Tốc độ đi bộ ước tính: 1,2 m/s. Bản đồ OpenStreetMap tương tác sẽ kết nối tại
-                  bước tiếp theo.
-                </p>
+                <p className="text-xs text-sky-800">Tốc độ đi bộ ước tính: 1,2 m/s.</p>
               </div>
             ) : (
               <p className="text-xs font-medium text-sky-900">
@@ -300,6 +304,72 @@ export function StoreDetails({
               : 'Ảnh chụp trạng thái quầy theo kịch bản demo giả lập'}
             {mode === 'live' ? ' (chế độ Hiện tại).' : '.'}
           </p>
+
+          {deadline && (
+            <div
+              data-testid="details-deadline"
+              className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3"
+            >
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h4 className="text-xs font-bold uppercase tracking-wide text-slate-800">
+                  Kiểm tra kịp giờ về lớp ({nextClassLabel})
+                </h4>
+                <span className="text-[11px] tabular-nums text-slate-600">
+                  Còn {formatDuration(deadline.availableSec)} · ăn {formatDuration(deadline.eatSec)}{' '}
+                  · dự phòng {formatDuration(deadline.bufferSec)}
+                </span>
+              </div>
+              <p className="mt-1 text-xs text-slate-600 tabular-nums">
+                {deadline.back
+                  ? `Quãng về lớp: ${deadline.back.meters} m (~${formatDuration(deadline.back.walkSec)})`
+                  : 'Chưa xác định được đường về lớp'}
+              </p>
+
+              <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div
+                  className={`rounded-lg border px-2.5 py-2 text-xs ${
+                    deadline.preOrder.onTime === true
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                      : deadline.preOrder.onTime === false
+                        ? 'border-rose-200 bg-rose-50 text-rose-950'
+                        : 'border-slate-200 bg-white text-slate-700'
+                  }`}
+                >
+                  <p className="text-[11px] font-semibold">Đặt trước ngay</p>
+                  <p className="mt-0.5 font-bold">{deadline.preOrder.label}</p>
+                  {deadline.preOrder.roundTripSec !== null && (
+                    <p className="mt-0.5 text-[11px] opacity-90 tabular-nums">
+                      Tổng khứ hồi: {formatDuration(deadline.preOrder.roundTripSec)}
+                    </p>
+                  )}
+                </div>
+
+                <div
+                  className={`rounded-lg border px-2.5 py-2 text-xs ${
+                    deadline.walkIn.onTime === true
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                      : deadline.walkIn.onTime === false
+                        ? 'border-rose-200 bg-rose-50 text-rose-950'
+                        : 'border-slate-200 bg-white text-slate-700'
+                  }`}
+                >
+                  <p className="text-[11px] font-semibold">Đến quán mới gọi</p>
+                  <p className="mt-0.5 font-bold">{deadline.walkIn.label}</p>
+                  {deadline.walkIn.roundTripSec !== null && (
+                    <p className="mt-0.5 text-[11px] opacity-90 tabular-nums">
+                      Tổng khứ hồi: {formatDuration(deadline.walkIn.roundTripSec)}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {deadline.preOrderSavesDeadline && (
+                <p className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50/90 px-2.5 py-1.5 text-xs font-medium text-emerald-900">
+                  Đặt trước giúp bạn kịp giờ về lớp trong khi đến quán mới gọi sẽ trễ.
+                </p>
+              )}
+            </div>
+          )}
 
           {hit.snapshot && (
             <div className="mt-3 grid grid-cols-3 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-center text-xs">

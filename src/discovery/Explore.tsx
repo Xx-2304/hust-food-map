@@ -1,4 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
+import { MapView } from '../map/MapView'
+import { nearestOrigin, route } from '../map/route'
+import {
+  evaluateDeadline,
+  type DeadlineConfig,
+  type DeadlineResult,
+} from './deadline'
 import {
   BUDGET_PRESETS,
   DEMO_TIMESTAMPS,
@@ -53,7 +60,20 @@ export function Explore() {
 
   const [filter, setFilter] = useState<Filter>(createInitialFilter)
   const [selectedStoreId, setSelectedStoreId] = useState<string | null>(null)
-  const [routePreviewOpen, setRoutePreviewOpen] = useState(false)
+  const [viewMode, setViewMode] = useState<'list' | 'map'>('list')
+  const [returnView, setReturnView] = useState<'list' | 'map'>('list')
+  const [mapStoreId, setMapStoreId] = useState<string | null>(null)
+  const [gpsStatus, setGpsStatus] = useState<{
+    kind: 'idle' | 'loading' | 'ok' | 'error'
+    message: string | null
+  }>({ kind: 'idle', message: null })
+  const [deadline, setDeadline] = useState<DeadlineConfig>({
+    enabled: false,
+    nextClass: 'D3',
+    availableMin: 20,
+    eatMin: 10,
+    bufferMin: 2,
+  })
 
   useEffect(() => {
     let active = true
@@ -179,6 +199,28 @@ export function Explore() {
     ? getOriginLabel(currentOriginNode)
     : filter.origin
 
+  const nextClassNode = nodesById.get(deadline.nextClass)
+  const nextClassDisplayLabel = nextClassNode
+    ? getOriginLabel(nextClassNode)
+    : deadline.nextClass
+
+  const deadlineByStore = useMemo(() => {
+    const map = new Map<string, DeadlineResult>()
+    if (!deadline.enabled || !data || !result) return map
+    const availableSec = Math.max(0, deadline.availableMin) * 60
+    const eatSec = Math.max(0, deadline.eatMin) * 60
+    const bufferSec = Math.max(0, deadline.bufferMin) * 60
+    for (const hit of result.hits) {
+      const back = route(data.paths, hit.store.node, deadline.nextClass)
+      map.set(hit.store.store, evaluateDeadline(hit.timing, availableSec, eatSec, back, bufferSec))
+    }
+    return map
+  }, [deadline, data, result])
+
+  const selectedDeadline = selectedHit
+    ? (deadlineByStore.get(selectedHit.store.store) ?? null)
+    : null
+
   function switchToLive() {
     setFilter((prev) => ({ ...prev, mode: 'live', now: new Date() }))
   }
@@ -192,15 +234,60 @@ export function Explore() {
     }))
   }
 
-  function openStoreDetails(storeId: string) {
+  function openStoreDetails(storeId: string, fromView: 'list' | 'map' = viewMode) {
+    setReturnView(fromView)
     setSelectedStoreId(storeId)
-    setRoutePreviewOpen(false)
     window.scrollTo({ top: 0 })
   }
 
   function handleBackToList() {
     setSelectedStoreId(null)
-    setRoutePreviewOpen(false)
+    setViewMode(returnView)
+  }
+
+  function handleShowRouteOnMap(storeId: string) {
+    setSelectedStoreId(null)
+    setMapStoreId(storeId)
+    setViewMode('map')
+    window.scrollTo({ top: 0 })
+  }
+
+  function handleUseGps() {
+    if (!data) return
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGpsStatus({
+        kind: 'error',
+        message: 'Trình duyệt không hỗ trợ định vị GPS — hãy chọn điểm xuất phát thủ công.',
+      })
+      return
+    }
+    setGpsStatus({ kind: 'loading', message: 'Đang xác định vị trí GPS…' })
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const matched = nearestOrigin(data.nodes, pos.coords.latitude, pos.coords.longitude, 1500)
+        if (matched === null) {
+          setGpsStatus({
+            kind: 'error',
+            message: 'Bạn đang ở ngoài khu vực Bách khoa — hãy chọn điểm xuất phát thủ công',
+          })
+          return
+        }
+        const matchedNode = nodesById.get(matched)
+        setFilter((prev) => ({ ...prev, origin: matched }))
+        setGpsStatus({
+          kind: 'ok',
+          message: `Đã chọn điểm xuất phát gần bạn: ${matchedNode ? getOriginLabel(matchedNode) : matched}.`,
+        })
+      },
+      (err) => {
+        const msg =
+          err.code === 1
+            ? 'Bạn đã từ chối quyền GPS — hãy chọn điểm xuất phát thủ công.'
+            : 'Không thể lấy vị trí GPS — hãy chọn điểm xuất phát thủ công.'
+        setGpsStatus({ kind: 'error', message: msg })
+      },
+      { enableHighAccuracy: false, timeout: 8000, maximumAge: 0 },
+    )
   }
 
   return (
@@ -270,9 +357,11 @@ export function Explore() {
                 originLabel={originDisplayLabel}
                 nodesById={nodesById}
                 soldOutIds={soldOutIds}
-                routePreviewOpen={routePreviewOpen}
+                deadline={selectedDeadline}
+                nextClassLabel={nextClassDisplayLabel}
+                backLabel={returnView === 'map' ? 'Quay lại bản đồ' : 'Quay lại danh sách'}
                 onBack={handleBackToList}
-                onShowRoute={() => setRoutePreviewOpen(true)}
+                onShowRoute={() => handleShowRouteOnMap(selectedStore.store)}
               />
             ) : (
               <div className="space-y-3">
@@ -397,26 +486,52 @@ export function Explore() {
                   className="rounded-2xl border border-slate-200 bg-white p-3 shadow-xs"
                 >
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                    <label className="block min-w-0">
-                      <span className="mb-1 block text-xs font-semibold text-slate-700">
-                        Điểm xuất phát
-                      </span>
-                      <select
-                        id="origin-select"
-                        aria-label="Điểm xuất phát"
-                        value={filter.origin}
-                        onChange={(e) =>
-                          setFilter((prev) => ({ ...prev, origin: e.target.value }))
-                        }
-                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-red-600 focus:outline-none focus:ring-2 focus:ring-red-100"
+                    <div className="min-w-0">
+                      <label
+                        htmlFor="origin-select"
+                        className="mb-1 block text-xs font-semibold text-slate-700"
                       >
-                        {origins.map((origin) => (
-                          <option key={origin.node} value={origin.node}>
-                            {getOriginLabel(origin)}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                        Điểm xuất phát
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          id="origin-select"
+                          aria-label="Điểm xuất phát"
+                          value={filter.origin}
+                          onChange={(e) => {
+                            setFilter((prev) => ({ ...prev, origin: e.target.value }))
+                            setGpsStatus({ kind: 'idle', message: null })
+                          }}
+                          className="min-w-0 flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-red-600 focus:outline-none focus:ring-2 focus:ring-red-100"
+                        >
+                          {origins.map((origin) => (
+                            <option key={origin.node} value={origin.node}>
+                              {getOriginLabel(origin)}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          data-testid="use-gps-btn"
+                          disabled={gpsStatus.kind === 'loading'}
+                          onClick={handleUseGps}
+                          className="shrink-0 rounded-xl border border-slate-300 bg-slate-50 px-2.5 py-2 text-xs font-semibold text-slate-800 transition hover:bg-slate-100 disabled:opacity-60"
+                        >
+                          {gpsStatus.kind === 'loading' ? 'Đang tìm…' : 'Dùng GPS'}
+                        </button>
+                      </div>
+                      {gpsStatus.message && (
+                        <p
+                          role={gpsStatus.kind === 'error' ? 'alert' : 'status'}
+                          data-testid="gps-status"
+                          className={`mt-1 text-[11px] font-medium ${
+                            gpsStatus.kind === 'error' ? 'text-rose-700' : 'text-emerald-800'
+                          }`}
+                        >
+                          {gpsStatus.message}
+                        </p>
+                      )}
+                    </div>
 
                     <label className="block min-w-0">
                       <span className="mb-1 block text-xs font-semibold text-slate-700">
@@ -556,6 +671,131 @@ export function Explore() {
                     </label>
                   </div>
 
+                  {/* Next class deadline checker */}
+                  <div className="mt-2.5 border-t border-slate-100 pt-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        data-testid="deadline-toggle"
+                        aria-pressed={deadline.enabled}
+                        onClick={() =>
+                          setDeadline((prev) => ({ ...prev, enabled: !prev.enabled }))
+                        }
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition ${
+                          deadline.enabled
+                            ? 'border-red-700 bg-red-700 text-white'
+                            : 'border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span>Tiết học tiếp theo</span>
+                        <span
+                          className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                            deadline.enabled
+                              ? 'bg-white/20 text-white'
+                              : 'bg-slate-200 text-slate-600'
+                          }`}
+                        >
+                          {deadline.enabled ? 'Đang bật' : 'Tắt'}
+                        </span>
+                      </button>
+                      {deadline.enabled && (
+                        <span className="text-[11px] text-slate-500 tabular-nums">
+                          Về {nextClassDisplayLabel} trong {deadline.availableMin}p
+                        </span>
+                      )}
+                    </div>
+
+                    {deadline.enabled && (
+                      <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                        <label className="block">
+                          <span className="mb-1 block text-[11px] font-medium text-slate-600">
+                            Giảng đường tiết sau
+                          </span>
+                          <select
+                            aria-label="Giảng đường tiết tiếp theo"
+                            value={deadline.nextClass}
+                            onChange={(e) =>
+                              setDeadline((prev) => ({ ...prev, nextClass: e.target.value }))
+                            }
+                            className="w-full rounded-xl border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900"
+                          >
+                            {origins.map((origin) => (
+                              <option key={origin.node} value={origin.node}>
+                                {getOriginLabel(origin)}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="block">
+                          <span className="mb-1 block text-[11px] font-medium text-slate-600">
+                            Còn (phút)
+                          </span>
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            min={1}
+                            aria-label="Số phút còn lại"
+                            value={deadline.availableMin}
+                            onChange={(e) => {
+                              const n = Number(e.target.value)
+                              if (Number.isFinite(n)) {
+                                setDeadline((prev) => ({
+                                  ...prev,
+                                  availableMin: Math.max(0, Math.round(n)),
+                                }))
+                              }
+                            }}
+                            className="w-full rounded-xl border border-slate-300 bg-white px-2 py-1.5 text-xs tabular-nums text-slate-900"
+                          />
+                        </label>
+                        <label className="block">
+                          <span className="mb-1 block text-[11px] font-medium text-slate-600">
+                            Ăn (phút)
+                          </span>
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            min={0}
+                            aria-label="Thời gian ăn (phút)"
+                            value={deadline.eatMin}
+                            onChange={(e) => {
+                              const n = Number(e.target.value)
+                              if (Number.isFinite(n)) {
+                                setDeadline((prev) => ({
+                                  ...prev,
+                                  eatMin: Math.max(0, Math.round(n)),
+                                }))
+                              }
+                            }}
+                            className="w-full rounded-xl border border-slate-300 bg-white px-2 py-1.5 text-xs tabular-nums text-slate-900"
+                          />
+                        </label>
+                        <label className="block">
+                          <span className="mb-1 block text-[11px] font-medium text-slate-600">
+                            Dự phòng (phút)
+                          </span>
+                          <input
+                            type="number"
+                            inputMode="numeric"
+                            min={0}
+                            aria-label="Thời gian dự phòng (phút)"
+                            value={deadline.bufferMin}
+                            onChange={(e) => {
+                              const n = Number(e.target.value)
+                              if (Number.isFinite(n)) {
+                                setDeadline((prev) => ({
+                                  ...prev,
+                                  bufferMin: Math.max(0, Math.round(n)),
+                                }))
+                              }
+                            }}
+                            className="w-full rounded-xl border border-slate-300 bg-white px-2 py-1.5 text-xs tabular-nums text-slate-900"
+                          />
+                        </label>
+                      </div>
+                    )}
+                  </div>
+
                   {/* Additional filters collapsed by default for clean 360px layout */}
                   <details className="mt-2.5 border-t border-slate-100 pt-2">
                     <summary className="flex cursor-pointer select-none items-center justify-between text-xs font-semibold text-slate-600 hover:text-slate-900">
@@ -642,7 +882,7 @@ export function Explore() {
                   </details>
                 </section>
 
-                {/* Results header */}
+                {/* View mode toggle + Results header */}
                 <div className="flex flex-wrap items-center justify-between gap-2 px-0.5 text-xs text-slate-600">
                   <p>
                     Tìm thấy{' '}
@@ -651,14 +891,55 @@ export function Explore() {
                     </strong>{' '}
                     quán phù hợp từ <strong className="text-slate-800">{originDisplayLabel}</strong>
                   </p>
-                  <span className="text-[11px] text-slate-500">
-                    Xếp theo:{' '}
-                    {filter.orderMode === 'pre_order' ? 'Đặt trước' : 'Đến quán mới gọi'}
-                  </span>
+                  <div
+                    role="group"
+                    aria-label="Chế độ hiển thị"
+                    className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5"
+                  >
+                    <button
+                      type="button"
+                      data-testid="view-list"
+                      aria-pressed={viewMode === 'list'}
+                      onClick={() => setViewMode('list')}
+                      className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                        viewMode === 'list'
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Danh sách
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="view-map"
+                      aria-pressed={viewMode === 'map'}
+                      onClick={() => setViewMode('map')}
+                      className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                        viewMode === 'map'
+                          ? 'bg-white text-red-700 shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      Bản đồ
+                    </button>
+                  </div>
                 </div>
 
-                {/* Available hits */}
-                {result.hits.length > 0 ? (
+                {viewMode === 'map' ? (
+                  <MapView
+                    data={data}
+                    nodesById={nodesById}
+                    origin={filter.origin}
+                    originLabel={originDisplayLabel}
+                    result={result}
+                    selectedStoreId={mapStoreId}
+                    deadlineByStore={deadline.enabled ? deadlineByStore : undefined}
+                    nextClassLabel={nextClassDisplayLabel}
+                    onSelectStore={setMapStoreId}
+                    onOpenDetails={(storeId) => openStoreDetails(storeId, 'map')}
+                    onBackToList={() => setViewMode('list')}
+                  />
+                ) : result.hits.length > 0 ? (
                   <div className="space-y-3">
                     {result.hits.map((hit, idx) => {
                       const loadInfo = LOAD_META[hit.loadLevel]
@@ -778,7 +1059,41 @@ export function Explore() {
                             </p>
                           )}
 
-                          {/* Bottom row: 10m trend + details CTA */}
+                          {/* Class deadline badge */}
+                          {deadline.enabled && deadlineByStore.has(hit.store.store) && (() => {
+                            const dl = deadlineByStore.get(hit.store.store)!
+                            return (
+                              <div
+                                data-testid={`deadline-badge-${hit.store.store}`}
+                                className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums"
+                              >
+                                <span
+                                  className={`rounded-full border px-2 py-0.5 font-semibold ${
+                                    dl.preOrder.onTime === true
+                                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                      : dl.preOrder.onTime === false
+                                        ? 'border-rose-200 bg-rose-50 text-rose-800'
+                                        : 'border-slate-200 bg-slate-100 text-slate-700'
+                                  }`}
+                                >
+                                  Đặt trước: {dl.preOrder.label}
+                                </span>
+                                <span
+                                  className={`rounded-full border px-2 py-0.5 font-semibold ${
+                                    dl.walkIn.onTime === true
+                                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                                      : dl.walkIn.onTime === false
+                                        ? 'border-rose-200 bg-rose-50 text-rose-800'
+                                        : 'border-slate-200 bg-slate-100 text-slate-700'
+                                  }`}
+                                >
+                                  Đến quán: {dl.walkIn.label}
+                                </span>
+                              </div>
+                            )
+                          })()}
+
+                          {/* Bottom row: 10m trend + route/details CTAs */}
                           <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
                             <span
                               className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${trendInfo.className}`}
@@ -786,13 +1101,22 @@ export function Explore() {
                               <span aria-hidden="true">{trendInfo.icon}</span>
                               <span>{hit.trend10m.label}</span>
                             </span>
-                            <button
-                              type="button"
-                              onClick={() => openStoreDetails(hit.store.store)}
-                              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 transition hover:border-slate-400 hover:bg-slate-50 active:bg-slate-100"
-                            >
-                              Chi tiết &amp; thực đơn
-                            </button>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleShowRouteOnMap(hit.store.store)}
+                                className="rounded-lg bg-red-700 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-red-800 active:bg-red-900"
+                              >
+                                Xem đường đi
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openStoreDetails(hit.store.store, 'list')}
+                                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 transition hover:border-slate-400 hover:bg-slate-50 active:bg-slate-100"
+                              >
+                                Chi tiết &amp; thực đơn
+                              </button>
+                            </div>
                           </div>
                         </article>
                       )
@@ -876,7 +1200,7 @@ export function Explore() {
                 )}
 
                 {/* Unavailable stores distinguishing sold_out vs closed vs over_budget etc. */}
-                {result.unavailable.length > 0 && (
+                {viewMode === 'list' && result.unavailable.length > 0 && (
                   <section
                     data-testid="unavailable-section"
                     aria-label="Các quán tạm chưa khả dụng"
