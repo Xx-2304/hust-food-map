@@ -1,11 +1,13 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { laneAvailability, schedulePortions } from '../shared/preorderSchedule.mjs'
 
 const defaultDb = new URL('../data/preorders.sqlite3', import.meta.url)
 const catalogFile = new URL('../public/data/discovery.json', import.meta.url)
 const waitFile = new URL('../public/data/wait.json', import.meta.url)
 const apiPath = '/api/preorders'
+const maxPortionsPerDish = 99
 
 function sendJson(response, status, data) {
   response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
@@ -64,13 +66,17 @@ export function createPreorderApi({ dbPath = defaultDb, clock = Date.now } = {})
             startsAtMs INTEGER NOT NULL,
             readyAtMs INTEGER NOT NULL,
             prepSec INTEGER NOT NULL,
-            receipt TEXT
+            receipt TEXT,
+            reservations TEXT
           );
           CREATE INDEX IF NOT EXISTS preorder_active ON preorder (readyAtMs);
         `)
         const columns = connection.prepare('PRAGMA table_info(preorder)').all()
         if (!columns.some((column) => column.name === 'receipt')) {
           connection.exec('ALTER TABLE preorder ADD COLUMN receipt TEXT')
+        }
+        if (!columns.some((column) => column.name === 'reservations')) {
+          connection.exec('ALTER TABLE preorder ADD COLUMN reservations TEXT')
         }
         connection.exec('COMMIT')
         db = connection
@@ -84,8 +90,12 @@ export function createPreorderApi({ dbPath = defaultDb, clock = Date.now } = {})
 
   function activeOrders(now) {
     return database().prepare(
-      'SELECT store, startsAtMs, readyAtMs, prepSec FROM preorder WHERE readyAtMs > ? ORDER BY readyAtMs',
-    ).all(now)
+      'SELECT store, startsAtMs, readyAtMs, prepSec, reservations FROM preorder WHERE readyAtMs > ? ORDER BY readyAtMs',
+    ).all(now).map(readReservations)
+  }
+
+  function readReservations(order) {
+    return { ...order, reservations: order.reservations === null ? null : JSON.parse(order.reservations) }
   }
 
   function publish(subscriber) {
@@ -96,8 +106,13 @@ export function createPreorderApi({ dbPath = defaultDb, clock = Date.now } = {})
     const frame = `data: ${JSON.stringify(orders)}\n\n`
     if (subscriber) subscriber.write(frame)
     else for (const response of listeners) response.write(frame)
-    const boundary = orders.reduce((next, order) =>
-      Math.min(next, order.startsAtMs > now ? order.startsAtMs : order.readyAtMs), Infinity)
+    let boundary = Infinity
+    for (const order of orders) {
+      boundary = Math.min(boundary, order.startsAtMs > now ? order.startsAtMs : order.readyAtMs)
+      for (const reservation of order.reservations ?? []) {
+        if (reservation.endsAtMs > now) boundary = Math.min(boundary, reservation.endsAtMs)
+      }
+    }
     if (Number.isFinite(boundary)) {
       boundaryTimer = setTimeout(publish, boundary - now + 5)
       boundaryTimer.unref()
@@ -126,62 +141,103 @@ export function createPreorderApi({ dbPath = defaultDb, clock = Date.now } = {})
     publish(response)
   }
 
-  function record(body) {
-    if (!body || typeof body.id !== 'string' || !/^[a-f0-9]{32}$/.test(body.id) ||
-      typeof body.store !== 'string' || typeof body.item !== 'string' ||
-      !Number.isInteger(body.quantity) || body.quantity < 1 || body.quantity > 5 ||
+  function estimateOrder(connection, storeId, quantities) {
+    catalog ??= JSON.parse(readFileSync(catalogFile, 'utf8'))
+    wait ??= JSON.parse(readFileSync(waitFile, 'utf8'))
+    const store = catalog.stores.find((entry) => entry.store === storeId)
+    const dishes = catalog.menu.filter((entry) => entry.store === storeId && quantities.has(entry.item))
+    if (!store || dishes.length !== quantities.size) {
+      return [400, { error: 'invalid_order' }]
+    }
+
+    const now = clock()
+    const { minute, weekday } = vietnamTime(now)
+    const open = wait.slot_start * wait.slot_minutes
+    const close = (wait.slot_start + wait.slot_count) * wait.slot_minutes
+    if (minute < open || minute >= close) {
+      return [409, { error: 'outside_hours' }]
+    }
+
+    const active = connection.prepare(
+      'SELECT readyAtMs, prepSec, reservations FROM preorder WHERE store = ? AND readyAtMs > ?',
+    ).all(storeId, now).map(readReservations)
+    const availableAt = laneAvailability(active, store.lanes, now, Math.round(baseQueue(wait, storeId, minute, weekday)))
+    const portionsSec = dishes.flatMap((dish) =>
+      Array(quantities.get(dish.item)).fill(Math.max(1, dish.service_s - store.handoff_s)))
+    const reservations = schedulePortions(availableAt, portionsSec)
+    const startsAtMs = Math.min(...reservations.map((reservation) => reservation.startsAtMs))
+    const readyAtMs = Math.max(...reservations.map((reservation) => reservation.endsAtMs)) + store.handoff_s * 1000
+    const prepSec = portionsSec.reduce((total, seconds) => total + seconds, store.handoff_s)
+    const items = dishes.map((dish) => {
+      const quantity = quantities.get(dish.item)
+      return { item: dish.item, itemName: dish.name, quantity, totalVnd: (dish.price_vnd + dish.required_vnd) * quantity }
+    })
+    return [200, {
+      storeName: store.name, items, orderedAtMs: now, startsAtMs, readyAtMs, prepSec, reservations,
+      totalVnd: items.reduce((total, line) => total + line.totalVnd, 0),
+    }]
+  }
+
+  function handleOrder(body, estimateOnly) {
+    if (!body || (!estimateOnly && (typeof body.id !== 'string' || !/^[a-f0-9]{32}$/.test(body.id))) ||
+      typeof body.store !== 'string' ||
       (body.note !== undefined && (typeof body.note !== 'string' || body.note.length > 200))) {
       return [400, { error: 'invalid_order' }]
     }
-    const note = body.note?.trim() ?? ''
+    const requestedItems = body.items === undefined ? [{ item: body.item, quantity: body.quantity }] : body.items
+    if (!Array.isArray(requestedItems) || !requestedItems.length || requestedItems.some((line) =>
+      typeof line?.item !== 'string' || !Number.isInteger(line.quantity) || line.quantity < 1 || line.quantity > maxPortionsPerDish
+    )) return [400, { error: 'invalid_order' }]
+
+    const quantities = new Map(requestedItems.map(({ item, quantity }) => [item, quantity]))
+    if (quantities.size !== requestedItems.length) return [400, { error: 'invalid_order' }]
+
     const connection = database()
+    if (estimateOnly) {
+      const [status, schedule] = estimateOrder(connection, body.store, quantities)
+      if (status !== 200) return [status, schedule]
+      return [200, { estimatedAtMs: schedule.orderedAtMs, readyAtMs: schedule.readyAtMs }]
+    }
+
+    return recordOrder(connection, body, quantities)
+  }
+
+  function recordOrder(connection, body, quantities) {
+    const note = body.note?.trim() ?? ''
     connection.exec('BEGIN IMMEDIATE')
     try {
       const existing = connection.prepare('SELECT * FROM preorder WHERE id = ?').get(body.id)
       if (existing) {
         const receipt = existing.receipt ? JSON.parse(existing.receipt) : { readyAtMs: existing.readyAtMs, note: '' }
+        const storedItems = receipt.items ?? [{ item: existing.item, quantity: existing.quantity }]
         connection.exec('COMMIT')
-        if (existing.store !== body.store || existing.item !== body.item || existing.quantity !== body.quantity || receipt.note !== note) {
+        if (existing.store !== body.store || receipt.note !== note || storedItems.length !== quantities.size ||
+          storedItems.some((line) => quantities.get(line.item) !== line.quantity)) {
           return [409, { error: 'order_conflict' }]
         }
         return [200, receipt]
       }
 
-      catalog ??= JSON.parse(readFileSync(catalogFile, 'utf8'))
-      wait ??= JSON.parse(readFileSync(waitFile, 'utf8'))
-      const store = catalog.stores.find((entry) => entry.store === body.store)
-      const item = catalog.menu.find((entry) => entry.store === body.store && entry.item === body.item)
-      if (!store || !item) {
+      const [status, schedule] = estimateOrder(connection, body.store, quantities)
+      if (status !== 200) {
         connection.exec('ROLLBACK')
-        return [400, { error: 'invalid_order' }]
+        return [status, schedule]
       }
 
-      const now = clock()
-      const { minute, weekday } = vietnamTime(now)
-      const open = wait.slot_start * wait.slot_minutes
-      const close = (wait.slot_start + wait.slot_count) * wait.slot_minutes
-      if (minute < open || minute >= close) {
-        connection.exec('ROLLBACK')
-        return [409, { error: 'outside_hours' }]
-      }
-
-      const active = connection.prepare(
-        'SELECT readyAtMs, prepSec FROM preorder WHERE store = ? AND readyAtMs > ?',
-      ).all(body.store, now)
-      const extraSec = active.reduce((sum, order) =>
-        sum + Math.min(order.prepSec, (order.readyAtMs - now) / 1000), 0) / store.lanes
-      const startsAtMs = now + Math.round((baseQueue(wait, body.store, minute, weekday) + extraSec) * 1000)
-      const prepSec = (item.service_s - store.handoff_s) * body.quantity + store.handoff_s
-      const readyAtMs = startsAtMs + prepSec * 1000
+      const { storeName, items, orderedAtMs, startsAtMs, readyAtMs, prepSec, totalVnd, reservations } = schedule
       const receipt = {
-        id: body.id, storeName: store.name, itemName: item.name, quantity: body.quantity,
-        totalVnd: (item.price_vnd + item.required_vnd) * body.quantity, note, orderedAtMs: now, readyAtMs,
+        id: body.id, storeName, items, totalVnd, note, orderedAtMs, readyAtMs,
+      }
+      if (items.length === 1) {
+        receipt.itemName = items[0].itemName
+        receipt.quantity = items[0].quantity
       }
       connection.prepare(`
-        INSERT INTO preorder (id, store, item, quantity, startsAtMs, readyAtMs, prepSec, receipt)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO preorder (id, store, item, quantity, startsAtMs, readyAtMs, prepSec, receipt, reservations)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
-        body.id, body.store, body.item, body.quantity, startsAtMs, readyAtMs, prepSec, JSON.stringify(receipt),
+        body.id, body.store, items[0].item, items.reduce((total, line) => total + line.quantity, 0),
+        startsAtMs, readyAtMs, prepSec, JSON.stringify(receipt), JSON.stringify(reservations),
       )
       connection.exec('COMMIT')
       return [201, receipt]
@@ -193,7 +249,8 @@ export function createPreorderApi({ dbPath = defaultDb, clock = Date.now } = {})
 
   function middleware(request, response, next) {
     const pathname = request.url?.split('?')[0]
-    if (pathname !== apiPath && pathname !== `${apiPath}/events`) return next()
+    const estimateOnly = pathname === `${apiPath}/estimate`
+    if (pathname !== apiPath && !estimateOnly && pathname !== `${apiPath}/events`) return next()
 
     if (pathname === `${apiPath}/events` && request.method === 'GET') {
       try {
@@ -206,7 +263,7 @@ export function createPreorderApi({ dbPath = defaultDb, clock = Date.now } = {})
       }
       return
     }
-    if (pathname !== apiPath || request.method !== 'POST') {
+    if ((pathname !== apiPath && !estimateOnly) || request.method !== 'POST') {
       sendJson(response, 405, { error: 'method_not_allowed' })
       return
     }
@@ -232,7 +289,7 @@ export function createPreorderApi({ dbPath = defaultDb, clock = Date.now } = {})
         return
       }
       try {
-        const [status, result] = record(body)
+        const [status, result] = handleOrder(body, estimateOnly)
         sendJson(response, status, result)
         if (status === 201) publish()
       } catch (error) {

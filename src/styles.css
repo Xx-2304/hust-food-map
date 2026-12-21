@@ -152,11 +152,12 @@
 .details-actions > .ui-button { flex: 1; }
 
 .store-activity .active-preorders {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto;
   grid-column: 1 / -1;
   grid-row: auto;
-  justify-content: space-between;
-  gap: 0.5rem;
+  gap: 0.25rem 0.5rem;
   padding-top: 0.35rem;
   border-top: 1px solid var(--line);
 }
@@ -426,6 +427,7 @@
 }
 
 .store-activity dd { font-size: 1rem; font-weight: 750; }
+.store-activity .active-preorders dd { font-size: 0.82rem; text-align: right; }
 
 .store-item {
   margin-top: 0.65rem;
@@ -508,6 +510,21 @@
 .store-details-title { font-size: clamp(1.7rem, 5.5vw, 2.5rem); }
 .store-details-back { justify-self: start; }
 .menu-heading { font-size: 1.1rem; font-weight: 750; }
+
+.menu-item-actions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.menu-order-action {
+  position: sticky;
+  bottom: max(0.5rem, env(safe-area-inset-bottom));
+  margin-top: 0.65rem;
+  padding-top: 0.45rem;
+  background: var(--surface);
+}
 
 html:has(.map-dialog[open]) { overflow: hidden; }
 
@@ -733,6 +750,33 @@ html:has(.map-dialog[open]) { overflow: hidden; }
 .preorder-form { display: grid; gap: 0.7rem; }
 .preorder-note { resize: vertical; }
 
+.preorder-selection > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 4.25rem auto;
+  align-items: end;
+  gap: 0.45rem;
+  padding-block: 0.55rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.preorder-dish {
+  display: grid;
+  gap: 0.15rem;
+  align-self: center;
+  font-size: 0.9rem;
+}
+
+.preorder-dish > span { color: var(--muted); font-size: 0.8rem; }
+
+.receipt-items li {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding-block: 0.2rem;
+}
+
+.receipt-items li > :last-child { flex-shrink: 0; }
+
 .order-receipt-heading { font-weight: 700; }
 
 .order-receipt {
@@ -761,6 +805,7 @@ html:has(.map-dialog[open]) { overflow: hidden; }
 }
 
 .preorder-total strong { flex-shrink: 0; }
+.preorder-estimate { margin-bottom: 0.45rem; font-size: 0.85rem; }
 .preorder-qr { display: block; width: min(100%, 11.5rem); height: auto; margin: 0 auto; }
 
 .preorder-actions {

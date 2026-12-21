@@ -73,6 +73,11 @@ test('accepts overnight orders, persists receipts, deduplicates retries and broa
     assert.deepEqual(await second.next(), [])
     assert.equal((await post({ ...order, quantity: 0 })).status, 400)
     assert.equal((await post({ ...order, note: 'a'.repeat(201) })).status, 400)
+    const estimateUrl = `${app.url}/estimate`
+    const tenPortions = { store: order.store, items: [{ item: order.item, quantity: 10 }] }
+    const idleEstimate = await (await post(tenPortions, estimateUrl)).json()
+    const idleSingle = await (await post({ ...order, quantity: 1 }, estimateUrl)).json()
+    assert.equal(idleEstimate.readyAtMs, idleSingle.readyAtMs) // 10 portions fit in 11 free lanes.
     const response = await post(order)
     assert.equal(response.status, 201)
     receipt = await response.json()
@@ -86,16 +91,58 @@ test('accepts overnight orders, persists receipts, deduplicates retries and broa
     assert.deepEqual(await second.next(), firstUpdate)
     assert.equal(firstUpdate.length, 1)
     assert.equal(firstUpdate[0].readyAtMs, readyAtMs)
+    assert.equal(firstUpdate[0].reservations.length, 2)
     const retry = await post(order)
     assert.equal(retry.status, 200)
     assert.deepEqual(await retry.json(), receipt)
     assert.equal((await post({ ...order, quantity: 3 })).status, 409)
     assert.equal((await post({ ...order, note: 'Không hành' })).status, 409)
-    const anotherOrder = await post({ ...order, id: '1'.repeat(32) })
+    const multiple = { id: '1'.repeat(32), store: order.store, items: [
+      { item: order.item, quantity: 7 },
+      { item: 'osm-way-708550660-2', quantity: 3 },
+    ] }
+    assert.equal((await post({ ...multiple, items: [] })).status, 400)
+    assert.equal((await post({ ...multiple, items: [multiple.items[0], multiple.items[0]] })).status, 400)
+    assert.equal((await post({ ...multiple, items: [{ ...multiple.items[0], quantity: 100 }] })).status, 400)
+    assert.equal((await post({ ...multiple, items: [...multiple.items, { item: 'unknown-dish', quantity: 1 }] })).status, 400)
+
+    const singleEstimate = await post({ store: order.store, items: [{ item: order.item, quantity: 1 }] }, estimateUrl)
+    const multipleEstimate = await post({ store: multiple.store, items: multiple.items }, estimateUrl)
+    assert.equal(singleEstimate.status, 200)
+    assert.equal(multipleEstimate.status, 200)
+    const singleQuote = await singleEstimate.json()
+    const multipleQuote = await multipleEstimate.json()
+    assert.equal(multipleQuote.estimatedAtMs, clock())
+    assert.equal(multipleQuote.readyAtMs - singleQuote.readyAtMs, 155 * 1000)
+
+    const anotherOrder = await post(multiple)
     assert.equal(anotherOrder.status, 201)
+    const multipleReceipt = await anotherOrder.json()
+    assert.deepEqual(multipleReceipt.items, [
+      { ...multiple.items[0], itemName: 'Cơm bình dân thịt kho', totalVnd: 273000 },
+      { ...multiple.items[1], itemName: 'Cơm suất sườn nướng', totalVnd: 129000 },
+    ])
+    assert.equal(multipleReceipt.totalVnd, 402000)
+    assert.equal(multipleReceipt.readyAtMs, multipleQuote.readyAtMs)
     const secondUpdate = await second.next()
     assert.equal(secondUpdate.length, 2)
+    assert.deepEqual(await first.next(), secondUpdate)
+    assert.equal(secondUpdate[1].prepSec, 1605)
+    assert.equal(secondUpdate[1].readyAtMs, multipleReceipt.readyAtMs)
+    assert.equal(secondUpdate[1].reservations.length, 10)
+    for (const previous of firstUpdate[0].reservations) {
+      const next = secondUpdate[1].reservations.find(({ lane }) => lane === previous.lane)
+      if (next) assert.ok(next.startsAtMs >= previous.endsAtMs)
+    }
     assert.ok(secondUpdate[1].readyAtMs > readyAtMs)
+    const nextSingleEstimate = await post({ store: order.store, items: [{ item: order.item, quantity: 1 }] }, estimateUrl)
+    assert.equal(nextSingleEstimate.status, 200)
+    const nextSingleQuote = await nextSingleEstimate.json()
+    assert.equal(nextSingleQuote.readyAtMs - singleQuote.readyAtMs, 155 * 1000)
+    const multipleRetry = await post({ ...multiple, items: [...multiple.items].reverse() })
+    assert.equal(multipleRetry.status, 200)
+    assert.deepEqual(await multipleRetry.json(), multipleReceipt)
+    assert.equal((await post({ ...multiple, items: [multiple.items[0]] })).status, 409)
   } finally {
     first.close()
     second.close()

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useI18n } from '../i18n'
 import { StoreActivitySummary } from './StoreActivitySummary'
 import type { DeadlineResult } from './deadline'
@@ -34,7 +35,7 @@ export interface StoreDetailsProps {
   backLabel?: string
   onBack: () => void
   onShowRoute: () => void
-  onPreorder?: () => void
+  onPreorder?: (items: MenuItem[], onPlaced?: () => void) => void
 }
 
 export function StoreDetails({
@@ -55,6 +56,8 @@ export function StoreDetails({
   onPreorder,
 }: StoreDetailsProps) {
   const { t } = useI18n()
+  const [selectedItems, setSelectedItems] = useState<string[]>([])
+  const selectedDishes = menu.filter((item) => selectedItems.includes(item.item))
   const walk = hit?.walk ?? unavailable?.walk ?? fallbackWalk
   const isFilteredOut = !hit && !unavailable
   const loadLevel = hit?.loadLevel ?? unavailable?.loadLevel ?? 'closed'
@@ -66,6 +69,11 @@ export function StoreDetails({
       : t(LOAD_META[loadLevel].label)
   const trendInfo = trend10m ? TREND_META[trend10m.direction] : null
   const unavailableInfo = unavailable ? UNAVAILABLE_META[unavailable.reason] : null
+
+  function openPreorder() {
+    if (selectedDishes.length) onPreorder?.(selectedDishes, () => setSelectedItems([]))
+    else if (hit) onPreorder?.([hit.item])
+  }
 
   return (
     <div className="store-details">
@@ -123,8 +131,8 @@ export function StoreDetails({
           <button type="button" onClick={onShowRoute} className="ui-button ui-button-secondary">
             {t('Xem đường đi')}
           </button>
-          {onPreorder && (
-            <button type="button" onClick={onPreorder} className="ui-button ui-button-primary">
+          {onPreorder && (hit || selectedDishes.length > 0) && (
+            <button type="button" onClick={openPreorder} className="ui-button ui-button-primary">
               {t('Đặt trước')}
             </button>
           )}
@@ -136,7 +144,7 @@ export function StoreDetails({
         <section className="surface-panel">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h3 className="menu-heading">
-              {t("Đối chiếu 2 cách lấy món:", "Compare pickup options:")} {hit.item.name}
+              {t('Giờ nhận 1 phần', 'Pickup time for 1 portion')} · {hit.item.name}
             </h3>
             <span className="text-sm font-bold tabular-nums text-slate-900">
               {formatVnd(hit.totalPriceVnd, t)}
@@ -336,15 +344,16 @@ export function StoreDetails({
         </section>
       )}
 
-      <section className="surface-panel">
+      <section className="surface-panel" aria-labelledby="store-menu-heading">
         <div className="flex items-baseline justify-between gap-2">
-          <h3 className="menu-heading">{t('Thực đơn', 'Menu')}</h3>
+          <h3 id="store-menu-heading" className="menu-heading">{t('Thực đơn', 'Menu')}</h3>
           <span className="text-xs text-slate-500">{t(`${menu.length} món`, `${menu.length} dishes`)}</span>
         </div>
 
         <ul className="mt-3 divide-y divide-[var(--line)]">
           {menu.map((item) => {
             const total = item.price_vnd + item.required_vnd
+            const selected = selectedItems.includes(item.item)
             return (
               <li key={item.item} className="flex items-start justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
                 <div className="min-w-0">
@@ -355,13 +364,33 @@ export function StoreDetails({
                     </p>
                   )}
                 </div>
-                <span className="shrink-0 text-sm font-bold tabular-nums">
-                  {formatVnd(total, t)}
-                </span>
+                <div className="menu-item-actions">
+                  <span className="shrink-0 text-sm font-bold tabular-nums">{formatVnd(total, t)}</span>
+                  {onPreorder && (
+                    <button
+                      type="button"
+                      className="ui-choice"
+                      aria-pressed={selected}
+                      aria-label={t(`Chọn ${item.name}`, `Select ${item.name}`)}
+                      onClick={() => setSelectedItems((current) => current.includes(item.item)
+                        ? current.filter((key) => key !== item.item)
+                        : [...current, item.item])}
+                    >
+                      {selected ? t('Đã chọn', 'Selected') : t('Thêm', 'Add')}
+                    </button>
+                  )}
+                </div>
               </li>
             )
           })}
         </ul>
+        {onPreorder && selectedDishes.length > 0 && (
+          <div className="menu-order-action">
+            <button type="button" onClick={openPreorder} className="ui-button ui-button-primary w-full">
+              {t(`Đặt ${selectedDishes.length} món`, `Order ${selectedDishes.length} ${selectedDishes.length === 1 ? 'dish' : 'dishes'}`)}
+            </button>
+          </div>
+        )}
       </section>
     </div>
   )

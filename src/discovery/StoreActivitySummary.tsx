@@ -1,5 +1,5 @@
 import { useI18n } from '../i18n'
-import { formatDurationCompact } from './formatValues'
+import { formatDurationCompact, formatVnClock } from './format'
 import type { StoreActivity } from './types'
 
 export function StoreActivitySummary({ activity }: { activity?: StoreActivity }) {
@@ -17,13 +17,20 @@ export function StoreActivitySummary({ activity }: { activity?: StoreActivity })
         <dd>{activity.waiting}</dd>
       </div>
       <div>
-        <dt>{t('Chờ hiện tại', 'Wait now')}</dt>
+        <dt>{t('Chờ đơn mới', 'Wait for a new order')}</dt>
         <dd>{formatDurationCompact(activity.waitSec, t)}</dd>
       </div>
-      {activity.activePreorders > 0 && (
+      {activity.latestPreorder && (
         <div className="active-preorders">
           <dt>{t('Đơn đặt trước đang xử lý', 'Active pre-orders')}</dt>
           <dd>{activity.activePreorders}</dd>
+          <dt>{t('Giờ xong đơn muộn nhất', 'Latest order ready at')}</dt>
+          <dd>
+            {formatVnClock(activity.latestPreorder.readyAtMs / 1000)}
+            {' · '}{t('còn', 'in')} {formatDurationCompact(activity.latestPreorder.remainingSec, t)}
+          </dd>
+          <dt>{t('Chờ thêm do các đơn này', 'Extra wait from these orders')}</dt>
+          <dd>+{formatDurationCompact(activity.preorderDelaySec, t)}</dd>
         </div>
       )}
     </dl>

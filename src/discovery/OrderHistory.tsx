@@ -33,7 +33,10 @@ export function OrderHistory() {
             {receipts.map((receipt) => (
               <li key={receipt.id}>
                 <details>
-                  <summary>{receipt.storeName} · {receipt.itemName}</summary>
+                  <summary>
+                    {receipt.storeName} · {receipt.items[0].itemName}
+                    {receipt.items.length > 1 && t(` +${receipt.items.length - 1} món`, ` +${receipt.items.length - 1} more`)}
+                  </summary>
                   <OrderReceipt receipt={receipt} />
                 </details>
               </li>

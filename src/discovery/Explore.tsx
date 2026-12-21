@@ -86,7 +86,7 @@ export function Explore() {
   const [filterChanges, setFilterChanges] = useState<Partial<FilterOptions>>({})
   const filterDraft = { ...filter, ...filterChanges }
   const [preorders, setPreorders] = useState<ScheduledPreorder[]>([])
-  const [ordering, setOrdering] = useState<{ store: Store; item: MenuItem } | null>(null)
+  const [ordering, setOrdering] = useState<{ store: Store; items: MenuItem[]; onPlaced?: () => void } | null>(null)
   const [selectedStoreId, setSelectedStoreId] = useState<string | null>(null)
   const [mapAccess, setMapAccess] = useState<MapAccess | null>(null)
   const [returnMapAccess, setReturnMapAccess] = useState<MapAccess | null>(null)
@@ -429,6 +429,7 @@ export function Explore() {
           <>
             {selectedStore ? (
               <StoreDetails
+                key={selectedStore.store}
                 hit={selectedHit}
                 unavailable={selectedUnavailable}
                 fallbackWalk={selectedFallback?.walk ?? null}
@@ -443,7 +444,10 @@ export function Explore() {
                 backLabel={returnMapAccess ? t("Quay lại bản đồ") : t("Quay lại danh sách")}
                 onBack={handleBackToList}
                 onShowRoute={() => handleShowRouteOnMap(selectedStore.store)}
-                onPreorder={selectedHit ? () => setOrdering({ store: selectedStore, item: selectedHit.item }) : undefined}
+                onPreorder={!outsideHours && selectedUnavailable?.reason !== 'closed' &&
+                  selectedUnavailable?.reason !== 'outside_hours' && selectedUnavailable?.reason !== 'sold_out'
+                  ? (items, onPlaced) => setOrdering({ store: selectedStore, items, onPlaced })
+                  : undefined}
               />
             ) : (
               <div className="discovery-layout">
@@ -946,7 +950,7 @@ export function Explore() {
                                 data-priority={filter.orderMode === 'pre_order'}
                               >
                                 <p className="forecast-label">
-                                  {t("Đặt trước ngay")}
+                                  {t('Đặt trước ngay · 1 phần', 'Pre-order now · 1 portion')}
                                 </p>
                                 <p className="forecast-time">
                                   {formatVnClock(pre.readyAtUtcSec)}
@@ -972,7 +976,7 @@ export function Explore() {
                                 data-priority={filter.orderMode === 'walk_in'}
                               >
                                 <p className="forecast-label">
-                                  {t("Gọi tại quán")}
+                                  {t('Gọi tại quán · 1 phần', 'Order at the shop · 1 portion')}
                                 </p>
                                 <p className="forecast-time">
                                   {formatVnClock(walkIn.readyAtUtcSec)}
@@ -1042,7 +1046,7 @@ export function Explore() {
                                 <button
                                   type="button"
                                   className="ui-button ui-button-primary store-order-action"
-                                  onClick={() => setOrdering({ store: hit.store, item: hit.item })}
+                                  onClick={() => setOrdering({ store: hit.store, items: [hit.item] })}
                                 >
                                   {t('Đặt trước')}
                                 </button>
@@ -1207,8 +1211,9 @@ export function Explore() {
       {ordering && (
         <PreorderDialog
           store={ordering.store}
-          items={menuByStore.get(ordering.store.store) ?? [ordering.item]}
-          initialItem={ordering.item}
+          items={menuByStore.get(ordering.store.store) ?? ordering.items}
+          initialItems={ordering.items}
+          onPlaced={ordering.onPlaced}
           onClose={() => setOrdering(null)}
         />
       )}
