@@ -1,14 +1,26 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import demoQr from '../assets/preorder-demo-qr.png'
 import { useI18n } from '../i18n'
-import type { MenuItem, Store } from './types'
+import type { MenuItem, Store, Walk } from './types'
+import { evaluateDeadlineMode } from './deadline'
 import { formatDuration, formatVnClock, formatVnd } from './format'
 import { OrderReceipt } from './OrderReceipt'
-import { parsePreorderReceipt, savePreorderReceipt, type PreorderReceipt } from './preorderReceipts'
+import {
+  loadPendingPreorder, parsePreorderReceipt, savePendingPreorder, savePreorderReceipt, type PreorderReceipt,
+} from './preorderReceipts'
 
 const maxPortionsPerDish = 99
 
 type OrderEstimate = { estimatedAtMs: number; readyAtMs: number }
+type ClassTrip = {
+  startsAtMs: number
+  nowMs: number
+  walk: Walk | null
+  back: Walk | null
+  eatSec: number
+  bufferSec: number
+  routeNote: string | null
+}
 
 function makeRequestId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)),
@@ -19,12 +31,14 @@ export function PreorderDialog({
   store,
   items,
   initialItems,
+  classTrip,
   onPlaced,
   onClose,
 }: {
   store: Store
   items: MenuItem[]
   initialItems: MenuItem[]
+  classTrip?: ClassTrip
   onPlaced?: () => void
   onClose: () => void
 }) {
@@ -32,9 +46,14 @@ export function PreorderDialog({
   const dialogRef = useRef<HTMLDialogElement>(null)
   const confirmRef = useRef<HTMLButtonElement>(null)
   const titleRef = useRef<HTMLHeadingElement>(null)
-  const [selection, setSelection] = useState(() => initialItems.map((dish) => ({ dish, quantity: '1' })))
-  const [note, setNote] = useState('')
-  const [requestId, setRequestId] = useState('')
+  const [restored] = useState(() => loadPendingPreorder(store.store))
+  const [selection, setSelection] = useState(() => restored
+    ? restored.items.map(({ item, quantity }) => ({
+      dish: items.find((dish) => dish.item === item), quantity: String(quantity),
+    })).filter((line): line is { dish: MenuItem; quantity: string } => Boolean(line.dish))
+    : initialItems.map((dish) => ({ dish, quantity: '1' })))
+  const [note, setNote] = useState(restored?.note ?? '')
+  const [requestId, setRequestId] = useState(restored?.id ?? '')
   const [receipt, setReceipt] = useState<PreorderReceipt | null>(null)
   const [savedToHistory, setSavedToHistory] = useState(true)
   const [pending, setPending] = useState(false)
@@ -47,14 +66,24 @@ export function PreorderDialog({
   const orderItems = lines.map(({ dish, quantity }) => ({ item: dish.item, quantity }))
   const validQuantities = orderItems.length > 0 && orderItems.every(({ quantity }) =>
     Number.isInteger(quantity) && quantity >= 1 && quantity <= maxPortionsPerDish)
-  const estimateRequest = validQuantities && !receipt ? JSON.stringify({ store: store.store, items: orderItems }) : null
+  const recoveringOrder = restored?.id === requestId ? restored : null
+  const estimateRequest = (recoveringOrder || validQuantities) && !receipt
+    ? JSON.stringify({ store: store.store, items: recoveringOrder?.items ?? orderItems })
+    : null
   const currentEstimate = estimate?.request === estimateRequest ? estimate?.result : undefined
   const availableDishes = items.filter((dish) => !selection.some((entry) => entry.dish.item === dish.item))
   const title = receipt
-    ? t('Đặt trước thành công', 'Pre-order placed')
+    ? t('Đã ghi nhận đơn thử', 'Demo order placed')
     : requestId
-      ? t('Xác nhận đơn', 'Confirm order')
-      : t('Đặt trước')
+      ? t('Xác nhận đơn thử', 'Confirm demo order')
+      : t('Đặt thử', 'Demo pre-order')
+  const classVerdict = classTrip && currentEstimate && classTrip.walk
+    ? evaluateDeadlineMode(
+      Math.max(classTrip.walk.walkSec, (currentEstimate.readyAtMs - classTrip.nowMs) / 1000),
+      (classTrip.startsAtMs - classTrip.nowMs) / 1000,
+      classTrip.eatSec, classTrip.back, classTrip.bufferSec, t,
+    )
+    : null
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current
@@ -100,7 +129,7 @@ export function PreorderDialog({
     }
   }, [estimateRequest])
 
-  function showCode(event: FormEvent<HTMLFormElement>) {
+  function reviewOrder(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!validQuantities) return
     setError('')
@@ -109,6 +138,8 @@ export function PreorderDialog({
 
   async function confirmOrder() {
     if (pending) return
+    const order = recoveringOrder ?? { id: requestId, note: note.trim(), items: orderItems }
+    savePendingPreorder(store.store, order)
     setPending(true)
     setError('')
     try {
@@ -116,25 +147,29 @@ export function PreorderDialog({
         method: 'POST',
         signal: AbortSignal.timeout(10_000),
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          id: requestId, store: store.store, note: note.trim(),
-          items: orderItems,
-        }),
+        body: JSON.stringify({ ...order, store: store.store }),
       })
       const result: unknown = await response.json()
       const confirmedReceipt = parsePreorderReceipt(result)
       if (!response.ok || !confirmedReceipt || confirmedReceipt.id !== requestId) {
-        if (typeof result === 'object' && result && 'error' in result && result.error === 'outside_hours') {
-          setError(t('Quán hiện chưa nhận đặt trước.', 'The shop is currently unavailable for pre-order.'))
+        const code = typeof result === 'object' && result && 'error' in result ? result.error : null
+        const outsideHours = response.status === 409 && code === 'outside_hours'
+        if (outsideHours || (response.status === 400 && code === 'invalid_order')) {
+          savePendingPreorder(store.store, null)
+          setRequestId('')
+          setError(outsideHours
+            ? t('Quán hiện chưa nhận đặt trước.', 'The shop is currently unavailable for pre-order.')
+            : t('Đơn thử không còn hợp lệ. Hãy kiểm tra lại món và số phần.', 'This demo order is no longer valid. Check its dishes and quantities.'))
           return
         }
         throw new Error('Pre-order not recorded')
       }
       setSavedToHistory(savePreorderReceipt(confirmedReceipt))
+      savePendingPreorder(store.store, null)
       setReceipt(confirmedReceipt)
       onPlaced?.()
     } catch {
-      setError(t('Chưa xác nhận được đơn. Bạn có thể thử lại.', 'The order could not be confirmed. You can try again.'))
+      setError(t('Chưa nhận được kết quả. Hãy thử xác nhận lại đơn này.', 'No confirmation received yet. Retry this order to check its status.'))
     } finally {
       setPending(false)
     }
@@ -153,6 +188,15 @@ export function PreorderDialog({
         : t('Đang tính giờ nhận món…', 'Calculating pickup time…')}
     </p>
   )
+  const classSummary = classTrip && !receipt && (
+    <p className="preorder-estimate" aria-live="polite">
+      <strong>{t('Kịp giờ học', 'Class arrival')}{' · '}</strong>
+      {classTrip.nowMs >= classTrip.startsAtMs
+        ? t('Tiết bạn chọn đã bắt đầu.', 'Your selected period has started.')
+        : classVerdict?.label ?? t('Chưa đủ thông tin để tính giờ tới lớp.', 'Class arrival estimate unavailable.')}
+      {classTrip.routeNote && <><br />{classTrip.routeNote}</>}
+    </p>
+  )
 
   return (
     <dialog
@@ -165,6 +209,7 @@ export function PreorderDialog({
       }}
     >
       <h2 id="preorder-title" ref={titleRef} tabIndex={-1}>{title}</h2>
+      <p className="preorder-estimate">{t('Đơn thử · không thu tiền và không gửi tới quán.', 'Demo order · no payment or order sent to the shop.')}</p>
       {!receipt && <p className="preorder-store">{store.name}</p>}
       {receipt ? (
         <>
@@ -190,19 +235,21 @@ export function PreorderDialog({
             <strong>{total}</strong>
           </p>
           {estimateSummary}
-          <img className="preorder-qr" src={demoQr} width={280} height={280} alt={t('Mã QR', 'QR code')} />
+          {classSummary}
+          {recoveringOrder && <p>{t('Đang kiểm tra lại đơn chưa có phản hồi.', 'Reviewing an order awaiting confirmation.')}</p>}
+          <img className="preorder-qr" src={demoQr} width={280} height={280} alt={t('Mã QR minh họa', 'Demo QR code')} />
           {error && <p role="alert" className="deadline-error">{error}</p>}
           <div className="preorder-actions">
             <button type="button" className="ui-button ui-button-secondary" disabled={pending} onClick={onClose}>
-              {t('Hủy', 'Cancel')}
+              {t('Đóng', 'Close')}
             </button>
             <button type="button" className="ui-button ui-button-primary" ref={confirmRef} disabled={pending} onClick={confirmOrder}>
-              {pending ? t('Đang xác nhận…', 'Confirming…') : t('Xác nhận đơn', 'Confirm order')}
+              {pending ? t('Đang xác nhận…', 'Confirming…') : t('Xác nhận đơn thử', 'Confirm demo order')}
             </button>
           </div>
         </>
       ) : (
-        <form className="preorder-form" onSubmit={showCode}>
+        <form className="preorder-form" onSubmit={reviewOrder}>
           <ul className="preorder-selection">
             {selection.map(({ dish, quantity }) => (
               <li key={dish.item}>
@@ -260,9 +307,11 @@ export function PreorderDialog({
             <strong>{total}</strong>
           </p>
           {estimateSummary}
+          {classSummary}
+          {error && <p role="alert" className="deadline-error">{error}</p>}
           <div className="preorder-actions">
             <button type="button" className="ui-button ui-button-secondary" onClick={onClose}>{t('Hủy', 'Cancel')}</button>
-            <button type="submit" disabled={!selection.length} className="ui-button ui-button-primary">{t('Thanh toán bằng QR', 'Pay by QR')}</button>
+            <button type="submit" disabled={!selection.length} className="ui-button ui-button-primary">{t('Xem lại đơn thử', 'Review demo order')}</button>
           </div>
         </form>
       )}

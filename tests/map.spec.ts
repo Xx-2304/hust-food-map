@@ -93,6 +93,26 @@ test('uses browser geolocation to select the nearest campus starting point', asy
   await expect(start).toHaveValue('D3')
 })
 
+test('counts the approximate GPS segment in the route distance', async ({ page, context }) => {
+  await context.grantPermissions(['geolocation'])
+  await context.setGeolocation({ latitude: 21.004773, longitude: 105.840511, accuracy: 10 })
+  await page.goto('/')
+  await page.getByTestId('use-gps-btn').click()
+  const origin = page.getByLabel('Điểm xuất phát', { exact: true })
+  await expect(page.getByTestId('gps-status')).toContainText('Đã chọn điểm xuất phát gần bạn')
+  const anchor = await origin.inputValue()
+  const card = page.getByTestId('store-card-osm-way-708550660')
+  const distance = async () => Number((await card.locator('.store-distance').innerText()).match(/(\d+) m/)?.[1])
+  const gpsDistance = await distance()
+  await card.getByRole('button', { name: 'Bản đồ' }).click()
+  await expect(page.getByTestId('route-preview')).toContainText('tính theo đường thẳng')
+  await expect(page.locator('.leaflet-overlay-pane path[stroke-dasharray]')).toHaveCount(1)
+  await page.getByRole('dialog').getByRole('button', { name: 'Quay lại' }).click()
+  await origin.selectOption(anchor === 'D3' ? 'C1' : 'D3')
+  await origin.selectOption(anchor)
+  expect(gpsDistance - await distance()).toBeGreaterThan(100)
+})
+
 test('ignores a pending GPS response after the origin is set manually', async ({ page }) => {
   await page.addInitScript(() => {
     const browser = window as Window & { gpsCallback?: PositionCallback }
