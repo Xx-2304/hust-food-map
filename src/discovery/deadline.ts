@@ -50,7 +50,7 @@ export function roundTripSec(
   return Math.round(totalSec + eatSec + back.walkSec + bufferSec)
 }
 
-function evaluateMode(
+export function evaluateDeadlineMode(
   totalSec: number,
   availableSec: number,
   eatSec: number,
@@ -95,8 +95,8 @@ export function evaluateDeadline(
   const safeAvailable = Math.max(0, Math.round(availableSec))
   const safeEat = Math.max(0, Math.round(eatSec))
   const safeBuffer = Math.max(0, Math.round(bufferSec))
-  const walkIn = evaluateMode(timing.walkIn.totalSec, safeAvailable, safeEat, back, safeBuffer, t)
-  const preOrder = evaluateMode(timing.preOrder.totalSec, safeAvailable, safeEat, back, safeBuffer, t)
+  const walkIn = evaluateDeadlineMode(timing.walkIn.totalSec, safeAvailable, safeEat, back, safeBuffer, t)
+  const preOrder = evaluateDeadlineMode(timing.preOrder.totalSec, safeAvailable, safeEat, back, safeBuffer, t)
 
   return {
     availableSec: safeAvailable,

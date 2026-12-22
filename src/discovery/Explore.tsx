@@ -4,7 +4,7 @@ import { Settings } from '../Settings'
 import { useI18n } from '../i18n'
 import { MapDialog } from '../map/MapDialog'
 import { MapView } from '../map/MapView'
-import { nearestOrigin, route } from '../map/route'
+import { haversineMeters, nearestOrigin, route } from '../map/route'
 import {
   CLASS_PERIODS,
   evaluateDeadline,
@@ -58,6 +58,12 @@ const initialClassOptions: ClassOptions = {
   bufferMin: '2',
 }
 
+async function loadData<T>(path: string, signal: AbortSignal): Promise<T> {
+  const response = await fetch(path, { signal })
+  if (!response.ok) throw new Error(`Could not load ${path} (${response.status})`)
+  return response.json() as Promise<T>
+}
+
 function createInitialFilter(): Filter {
   return {
     mode: 'live',
@@ -79,6 +85,7 @@ export function Explore() {
   const { t } = useI18n()
   const [data, setData] = useState<DiscoveryDataset | null>(null)
   const [waitTable, setWaitTable] = useState<WaitTable | null>(null)
+  const [forecastFailed, setForecastFailed] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
 
@@ -97,6 +104,7 @@ export function Explore() {
   const searchRef = useRef<HTMLInputElement>(null)
   const returnScrollRef = useRef(0)
   const gpsReqIdRef = useRef(0)
+  const [gpsLocation, setGpsLocation] = useState<{ lat: number; lng: number } | null>(null)
   const [gpsStatus, setGpsStatus] = useState<{
     kind: 'idle' | 'loading' | 'ok' | 'error'
     message: string | null
@@ -115,31 +123,44 @@ export function Explore() {
   const [deadlineDraft, setDeadlineDraft] = useState(initialClassOptions)
 
   useEffect(() => {
-    let active = true
-    Promise.all([
-      fetch('/data/discovery.json').then((res) => {
-        if (!res.ok) throw new Error(`Food directory request failed (${res.status})`)
-        return res.json() as Promise<DiscoveryDataset>
-      }),
-      fetch('/data/wait.json').then((res) => {
-        if (!res.ok) throw new Error(`Wait estimates request failed (${res.status})`)
-        return res.json() as Promise<WaitTable>
-      }),
-    ])
-      .then(([discoveryData, waitData]) => {
-        if (!active) return
-        setData(discoveryData)
-        setWaitTable(waitData)
-        setLoading(false)
+    const controller = new AbortController()
+    loadData<DiscoveryDataset>('/data/discovery.json', controller.signal)
+      .then(setData)
+      .catch(() => {
+        if (!controller.signal.aborted) setError(true)
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false)
+      })
+    return () => controller.abort()
+  }, [])
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const timeout = window.setTimeout(() => {
+      setForecastFailed(true)
+      controller.abort()
+    }, 10_000)
+    loadData<WaitTable>('/data/wait.json', controller.signal)
+      .then((table) => {
+        if (controller.signal.aborted) return
+        if (!Number.isFinite(table?.slot_minutes) || table.slot_minutes <= 0 ||
+          !Number.isFinite(table.slot_start) || !Number.isFinite(table.slot_count) ||
+          !Number.isFinite(table.final_handoff_s) ||
+          (table.state ? !table.state.queue_s || !table.state.noise_s ||
+            !table.state.orders_15m || !table.state.busy_stations
+            : !table.ready_s || !table.completed_s || !table.store_load_s)) {
+          throw new Error('Invalid forecast table')
+        }
+        setWaitTable(table)
       })
       .catch(() => {
-        if (!active) return
-        setError(true)
-        setLoading(false)
+        if (!controller.signal.aborted) setForecastFailed(true)
       })
-
+      .finally(() => window.clearTimeout(timeout))
     return () => {
-      active = false
+      window.clearTimeout(timeout)
+      controller.abort()
     }
   }, [])
 
@@ -175,12 +196,25 @@ export function Explore() {
     return data.nodes.filter((n) => n.kind === 'CLASSROOM' || n.kind === 'GATE')
   }, [data])
 
+  const routingData = useMemo(() => {
+    if (!data || !gpsLocation) return data
+    const anchor = data.nodes.find((node) => node.node === filter.origin)
+    if (!anchor) return data
+    const gpsNode: CampusNode = { node: 'browser-gps', label: 'GPS', kind: 'JUNCTION', ...gpsLocation }
+    const meters = Math.round(haversineMeters(gpsNode.lat, gpsNode.lng, anchor.lat, anchor.lng))
+    return {
+      ...data,
+      nodes: [...data.nodes, gpsNode],
+      paths: [...data.paths, { node_a: gpsNode.node, node_b: anchor.node, meters }],
+    }
+  }, [data, gpsLocation, filter.origin])
+  const routeOrigin = routingData !== data ? 'browser-gps' : filter.origin
+
   const nodesById = useMemo(() => {
     const map = new Map<string, CampusNode>()
-    if (!data) return map
-    for (const node of data.nodes) map.set(node.node, node)
+    for (const node of routingData?.nodes ?? []) map.set(node.node, node)
     return map
-  }, [data])
+  }, [routingData])
 
   const categories = useMemo(() => {
     if (!data) return []
@@ -201,22 +235,23 @@ export function Explore() {
   }, [data])
 
   const result = useMemo(() => {
-    if (!data || !waitTable) return null
-    return rank(data, waitTable, filter, t, preordersByStore)
-  }, [data, waitTable, filter, t, preordersByStore])
+    if (!routingData) return null
+    return rank(routingData, waitTable, { ...filter, origin: routeOrigin }, t, preordersByStore)
+  }, [routingData, routeOrigin, waitTable, filter, t, preordersByStore])
 
   const unfilteredMap = mapAccess === 'all' || (selectedStoreId !== null && returnMapAccess === 'all')
   const mapResult = useMemo(() => {
-    if (!unfilteredMap || !data || !waitTable) return result
-    return rank(data, waitTable, {
+    if (!unfilteredMap || !routingData) return result
+    return rank(routingData, waitTable, {
       ...filter,
+      origin: routeOrigin,
       query: '',
       maxVnd: null,
       category: null,
       maxDistanceM: null,
       maxWaitSec: null,
     }, t, preordersByStore)
-  }, [unfilteredMap, data, waitTable, result, filter, t, preordersByStore])
+  }, [unfilteredMap, routingData, routeOrigin, waitTable, result, filter, t, preordersByStore])
   const storeResult = selectedStoreId && returnMapAccess === 'all' ? mapResult : result
 
   const activityByStore = useMemo(() => {
@@ -254,19 +289,25 @@ export function Explore() {
   }, [storeResult, selectedStoreId])
 
   const selectedFallback = useMemo(() => {
-    if (!data || !waitTable || !selectedStore || selectedHit || selectedUnavailable) {
+    if (!routingData || !selectedStore || selectedHit || selectedUnavailable) {
       return null
     }
     return {
-      walk: route(data.paths, filter.origin, selectedStore.node),
-      trend10m: predictTrend10m(waitTable, selectedStore.store, filter.now, t),
+      walk: route(routingData.paths, routeOrigin, selectedStore.node),
+      trend10m: waitTable ? predictTrend10m(waitTable, selectedStore.store, filter.now, t) : null,
     }
-  }, [data, waitTable, selectedStore, selectedHit, selectedUnavailable, filter.now, filter.origin, t])
+  }, [routingData, routeOrigin, waitTable, selectedStore, selectedHit, selectedUnavailable, filter.now, t])
 
   const currentOriginNode = nodesById.get(filter.origin)
   const originDisplayLabel = currentOriginNode
     ? getOriginLabel(currentOriginNode)
     : filter.origin
+  const gpsRoute = routeOrigin !== filter.origin
+  const routeOriginLabel = gpsRoute ? t('Vị trí GPS', 'GPS location') : t(originDisplayLabel)
+  const gpsRouteNote = gpsRoute ? t(
+    `Đoạn từ GPS đến ${t(originDisplayLabel)} tính theo đường thẳng. Đường đi thực tế có thể dài hơn.`,
+    `The GPS segment to ${t(originDisplayLabel)} uses straight-line distance. The actual walk may be longer.`,
+  ) : null
 
   const nextClassNode = nodesById.get(deadline.options.nextClass)
   const nextClassDisplayLabel = nextClassNode
@@ -368,6 +409,7 @@ export function Explore() {
         if (reqId !== gpsReqIdRef.current) return
         const matched = nearestOrigin(data.nodes, pos.coords.latitude, pos.coords.longitude, 1500)
         if (matched === null) {
+          setGpsLocation(null)
           setGpsStatus({
             kind: 'error',
             message: 'Bạn đang ở ngoài khu vực Bách khoa — hãy chọn điểm xuất phát thủ công',
@@ -376,6 +418,7 @@ export function Explore() {
         }
         const matchedNode = data.nodes.find((n) => n.node === matched)
         setFilter((prev) => ({ ...prev, origin: matched }))
+        setGpsLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude })
         setGpsStatus({
           kind: 'ok',
           message: null,
@@ -384,6 +427,7 @@ export function Explore() {
       },
       (err) => {
         if (reqId !== gpsReqIdRef.current) return
+        setGpsLocation(null)
         const msg =
           err.code === 1
             ? 'Bạn đã từ chối quyền GPS — hãy chọn điểm xuất phát thủ công.'
@@ -425,8 +469,16 @@ export function Explore() {
           </div>
         )}
 
-        {!loading && !error && data && waitTable && result && (
+        {!loading && !error && data && result && (
           <>
+            {!waitTable && (
+              <p role="status" className="hours-notice text-sm">
+                {forecastFailed
+                  ? t('Tạm chưa có dự báo. Bạn vẫn có thể tìm quán và xem đường đi.', 'Forecasts are temporarily unavailable. You can still find places and walking routes.')
+                  : t('Đang tải dự báo thời gian chờ…', 'Loading wait forecasts…')}
+              </p>
+            )}
+            {gpsRouteNote && <p className="hours-notice text-sm">{gpsRouteNote}</p>}
             {selectedStore ? (
               <StoreDetails
                 key={selectedStore.store}
@@ -438,7 +490,7 @@ export function Explore() {
                 activity={activityByStore.get(selectedStore.store)}
                 menu={menuByStore.get(selectedStore.store) ?? []}
                 orderMode={filter.orderMode}
-                originLabel={t(originDisplayLabel)}
+                originLabel={routeOriginLabel}
                 deadline={selectedDeadline}
                 nextClassLabel={t(nextClassDisplayLabel)}
                 backLabel={returnMapAccess ? t("Quay lại bản đồ") : t("Quay lại danh sách")}
@@ -482,6 +534,7 @@ export function Explore() {
                           value={filter.origin}
                           onChange={(e) => {
                             gpsReqIdRef.current += 1
+                            setGpsLocation(null)
                             setFilter((prev) => ({ ...prev, origin: e.target.value }))
                             setGpsStatus({ kind: 'idle', message: null })
                           }}
@@ -1056,7 +1109,7 @@ export function Explore() {
                         )
                       })}
                     </div>
-                  ) : !outsideHours ? (
+                  ) : !outsideHours && (waitTable || !result.unavailable.some((entry) => entry.reason === 'missing_snapshot')) ? (
                     <section
                       data-testid="empty-state"
                       className="surface-panel"
@@ -1137,11 +1190,13 @@ export function Explore() {
                   {result.unavailable.length > 0 && (
                     <section
                       data-testid="unavailable-section"
-                      aria-label={t("Các quán tạm chưa khả dụng")}
+                      aria-label={waitTable && !outsideHours
+                        ? t('Các quán tạm chưa khả dụng')
+                        : t('Địa điểm quanh Bách khoa', 'Places near Bách khoa')}
                       className="surface-panel"
                     >
                       <h3 className="text-sm font-bold">
-                        {outsideHours
+                        {outsideHours || !waitTable
                           ? t('Địa điểm quanh Bách khoa', 'Places near Bách khoa')
                           : t("Chưa khả dụng", "Unavailable")} ({result.unavailable.length})
                       </h3>
@@ -1165,6 +1220,9 @@ export function Explore() {
                                   )}
                                 </div>
                                 {u.address && <p className="store-distance">{u.address}</p>}
+                                {!waitTable && u.walk && (
+                                  <p className="store-distance">{u.walk.meters} m · ~{formatDuration(u.walk.walkSec, t)}</p>
+                                )}
                                 {!outsideHours && u.detail && (
                                   <p className="mt-0.5 text-xs text-slate-600">{u.detail}</p>
                                 )}
@@ -1213,18 +1271,28 @@ export function Explore() {
           store={ordering.store}
           items={menuByStore.get(ordering.store.store) ?? ordering.items}
           initialItems={ordering.items}
+          classTrip={deadline.startsAtMs === null ? undefined : {
+            startsAtMs: deadline.startsAtMs,
+            nowMs: filter.now.getTime(),
+            walk: routingData ? route(routingData.paths, routeOrigin, ordering.store.node) : null,
+            back: data ? route(data.paths, ordering.store.node, deadline.options.nextClass) : null,
+            eatSec: Number(deadline.options.eatMin) * 60,
+            bufferSec: Number(deadline.options.bufferMin) * 60,
+            routeNote: gpsRouteNote,
+          }}
           onPlaced={ordering.onPlaced}
           onClose={() => setOrdering(null)}
         />
       )}
 
-      {mapAccess && data && mapResult && (
+      {mapAccess && routingData && mapResult && (
         <MapDialog query={filter.query} onSearch={handleMapSearch} onClose={() => setMapAccess(null)}>
           <MapView
-            data={data}
+            data={routingData}
             nodesById={nodesById}
-            origin={filter.origin}
-            originLabel={t(originDisplayLabel)}
+            origin={routeOrigin}
+            originLabel={routeOriginLabel}
+            gpsRouteNote={gpsRouteNote}
             result={mapResult}
             activityByStore={activityByStore}
             selectedStoreId={mapStoreId}

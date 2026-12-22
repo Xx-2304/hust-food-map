@@ -1,5 +1,28 @@
 import { expect, test } from '@playwright/test'
 
+test('recalculates class arrival for the entire demo order', async ({ page }) => {
+  const now = Date.parse('2026-12-21T06:10:00Z')
+  await page.clock.setFixedTime(now)
+  await page.route('**/api/preorders/estimate', (route) => {
+    const { items } = route.request().postDataJSON()
+    const readyAtMs = now + (items[0].quantity === 1 ? 2 : 70) * 60_000
+    return route.fulfill({ json: { estimatedAtMs: now, readyAtMs } })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: /^Kịp giờ học/ }).click()
+  await page.getByTestId('deadline-toggle').click()
+  await page.getByLabel('Tiết tiếp theo', { exact: true }).selectOption('14:10')
+  await page.getByRole('button', { name: 'Xác nhận', exact: true }).click()
+  const card = page.getByTestId('store-card-osm-way-708550660')
+  await card.getByRole('button', { name: 'Đặt trước', exact: true }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByText(/Kịp giờ học · Kịp/)).toBeVisible()
+  await dialog.getByRole('spinbutton').fill('12')
+  await expect(dialog.getByText(/Kịp giờ học · Trễ/)).toBeVisible()
+  await dialog.getByRole('button', { name: 'Xem lại đơn thử' }).click()
+  await expect(dialog.getByText(/Kịp giờ học · Trễ/)).toBeVisible()
+})
+
 for (const width of [360, 1280]) {
   test.describe(`Current forecasts at ${width}px`, () => {
     test.use({ viewport: { width, height: 800 } })
@@ -15,7 +38,7 @@ for (const width of [360, 1280]) {
       await expect(page.getByText('00:01 · Giờ Việt Nam')).toBeVisible()
       await expect(page.locator('[data-testid^="store-card-"]')).toHaveCount(20)
       await card.getByRole('button', { name: 'Đặt trước', exact: true }).click()
-      await expect(page.getByRole('button', { name: 'Thanh toán bằng QR' })).toBeVisible()
+      await expect(page.getByRole('button', { name: 'Xem lại đơn thử' })).toBeVisible()
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
     })
 

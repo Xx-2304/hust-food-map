@@ -178,7 +178,7 @@ function buildEmptyReasons(
 
 export function rank(
   data: DiscoveryDataset,
-  waitTable: WaitTable,
+  waitTable: WaitTable | null,
   filter: Filter,
   t: Translate = vietnamese,
   preorders?: PreordersByStore,
@@ -191,7 +191,9 @@ export function rank(
   const runStartUtc = runInfo ? runInfo.start_utc : Math.floor(filter.now.getTime() / 1000)
   const asOfUtcSec = filter.mode === 'demo' ? runStartUtc + filter.asOfSec : Math.floor(filter.now.getTime() / 1000)
   const trendNow = filter.mode === 'demo' ? new Date(asOfUtcSec * 1000) : filter.now
-  const { openMin, closeMin, allDay } = getOperatingBoundsMin(waitTable)
+  const { openMin, closeMin, allDay } = waitTable
+    ? getOperatingBoundsMin(waitTable)
+    : { openMin: 0, closeMin: 1440, allDay: true }
   const liveNowVn = toVietnamTime(filter.now)
   const isLiveNowOutsideHours =
     filter.mode === 'live' && (liveNowVn.minuteOfDay < openMin || liveNowVn.minuteOfDay >= closeMin)
@@ -265,19 +267,21 @@ export function rank(
     const walk = route(data.paths, filter.origin, store.node)
     const isDemoClosed = filter.mode === 'demo' && openByStore.get(store.store) === false
     const snapshot = filter.mode === 'demo' ? (snapshotByStore.get(store.store) ?? null) : null
-    const liveLoadSec = filter.mode === 'live' ? getStoreLoadSec(waitTable, store.store, trendNow, load) : null
+    const liveLoadSec = filter.mode === 'live' && waitTable ? getStoreLoadSec(waitTable, store.store, trendNow, load) : null
     const baseTrend: Trend10m = isDemoClosed
       ? { direction: 'closed', deltaSec: 0, label: t("Quán tạm đóng") }
-      : predictTrend10m(waitTable, store.store, trendNow, t, load)
+      : waitTable
+        ? predictTrend10m(waitTable, store.store, trendNow, t, load)
+        : { direction: 'steady', deltaSec: 0, label: t('Chưa có dự báo', 'Forecast unavailable') }
 
     const meanBaseServiceSec =
       storeItems.reduce((sum, item) => sum + item.service_s, 0) / storeItems.length
-    const learnedState = filter.mode === 'live' ? getLearnedStoreState(waitTable, store.store, trendNow) : null
+    const learnedState = filter.mode === 'live' && waitTable ? getLearnedStoreState(waitTable, store.store, trendNow) : null
     const utilization = learnedState
       ? Math.max(learnedState.busyStations / store.lanes, learnedState.orders * meanBaseServiceSec / (900 * store.lanes))
       : 0
     const forecastLoad = (queueSec: number | null): LoadLevel => {
-      const load = classifyLiveLoad(queueSec, liveLoadSec, waitTable.state ? 0 : meanBaseServiceSec)
+      const load = classifyLiveLoad(queueSec, liveLoadSec, waitTable?.state ? 0 : meanBaseServiceSec)
       if (load === 'closed' || load === 'high') return load
       if (utilization >= 0.85) return 'high'
       return utilization >= 0.6 ? 'medium' : load
@@ -314,7 +318,7 @@ export function rank(
       continue
     }
 
-    if (isLiveNowOutsideHours) {
+    if (isLiveNowOutsideHours && waitTable) {
       pushUnavailable(
         'outside_hours',
         waitTable.state ? t('Ngoài giờ dự báo', 'Outside forecast hours') : t("Ngoài giờ bán (07:00–18:00)"),
@@ -395,6 +399,11 @@ export function rank(
       continue
     }
 
+    if (!waitTable && filter.mode === 'live') {
+      pushUnavailable('missing_snapshot', t('Chưa có dự báo', 'Forecast unavailable'))
+      continue
+    }
+
     const timedCandidates: Candidate[] = []
     for (const item of affordableItems) {
       const timing =
@@ -406,7 +415,7 @@ export function rank(
               asOfUtcSec,
               data.meta.final_handoff_s,
             )
-          : predictLiveTiming(waitTable, filter.now, walk.walkSec, item.item, item.service_s, store.store, load)
+          : waitTable && predictLiveTiming(waitTable, filter.now, walk.walkSec, item.item, item.service_s, store.store, load)
 
       if (timing) {
         timedCandidates.push({
@@ -418,7 +427,7 @@ export function rank(
     }
 
     if (timedCandidates.length === 0) {
-      if (filter.mode === 'live' && !allDay && liveNowVn.minuteOfDay + walk.walkSec / 60 >= closeMin) {
+      if (filter.mode === 'live' && waitTable && !allDay && liveNowVn.minuteOfDay + walk.walkSec / 60 >= closeMin) {
         pushUnavailable(
           'outside_hours',
           waitTable.state ? t('Đến sau giờ dự báo', 'Arrival outside forecast hours') : t("Sắp đóng cửa (không kịp tới nơi)"),
@@ -537,7 +546,7 @@ export function rank(
 
   const emptyReasons =
     hits.length === 0
-      ? buildEmptyReasons(unavailable, feeExclusions, filter.maxVnd, isLiveNowOutsideHours, t, Boolean(waitTable.state))
+      ? buildEmptyReasons(unavailable, feeExclusions, filter.maxVnd, isLiveNowOutsideHours, t, Boolean(waitTable?.state))
       : []
 
   return { hits, unavailable, emptyReasons }
