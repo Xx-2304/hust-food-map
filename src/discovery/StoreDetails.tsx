@@ -61,12 +61,14 @@ export function StoreDetails({
   const walk = hit?.walk ?? unavailable?.walk ?? fallbackWalk
   const isFilteredOut = !hit && !unavailable
   const loadLevel = hit?.loadLevel ?? unavailable?.loadLevel ?? 'closed'
-  const trend10m = hit?.trend10m ?? unavailable?.trend10m ?? fallbackTrend10m
+  const trend10m = hit?.trend10m ?? (unavailable?.reason === 'missing_snapshot' ? null : unavailable?.trend10m) ?? fallbackTrend10m
   const statusLabel = isFilteredOut
     ? t('Ngoài lọc hiện tại')
     : unavailable?.reason === 'outside_hours'
       ? t('Ngoài giờ dự báo', 'Outside forecast hours')
-      : t(LOAD_META[loadLevel].label)
+      : unavailable?.reason === 'missing_snapshot'
+        ? unavailable.label
+        : t(LOAD_META[loadLevel].label)
   const trendInfo = trend10m ? TREND_META[trend10m.direction] : null
   const unavailableInfo = unavailable ? UNAVAILABLE_META[unavailable.reason] : null
 

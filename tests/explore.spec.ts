@@ -55,6 +55,22 @@ test('shows no matches and allows relaxing a budget constraint', async ({ page }
   await expect(page.locator('[data-testid^="store-card-"]')).toHaveCount(20)
 })
 
+test('keeps search, menus and walking routes available when the forecast fails', async ({ page }) => {
+  await page.route('**/data/wait.json', (route) => route.fulfill({ status: 503 }))
+  await page.route('https://tile.openstreetmap.org/**', (route) => route.abort())
+  await page.goto('/')
+  await expect(page.getByText('Tạm chưa có dự báo.', { exact: false })).toBeVisible()
+  await page.getByRole('searchbox').fill('46 tran dai nghia')
+  const results = page.getByRole('region', { name: 'Địa điểm quanh Bách khoa' })
+  await expect(results.getByRole('listitem')).toHaveCount(1)
+  await expect(results).toContainText('Kombo')
+  await results.getByRole('button', { name: 'Xem quán' }).click()
+  await expect(page.getByRole('heading', { name: 'Thực đơn', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Xem đường đi', exact: true }).click()
+  await expect(page.getByTestId('route-preview')).toContainText('Kombo')
+  await expect(page.getByTestId('route-preview')).toContainText(/\d+ m/)
+})
+
 test('applies filter panel changes only after confirmation', async ({ page }) => {
   await page.goto('/')
   const cards = page.locator('[data-testid^="store-card-"]')
@@ -87,11 +103,11 @@ test('has a settings gear and remembers the selected language after reload', asy
   const card = page.getByTestId('store-card-osm-way-708550660')
   await card.getByRole('button', { name: 'Pre-order', exact: true }).click()
   await expect(dialog.getByText('Total', { exact: true })).toBeVisible()
-  await dialog.getByRole('button', { name: 'Pay by QR' }).click()
-  await expect(dialog.getByRole('img', { name: 'QR code', exact: true })).toBeVisible()
-  await expect(dialog.getByRole('button', { name: 'Confirm order' })).toBeVisible()
-  await expect(dialog.getByText(/simulated|YouTube|demo/i)).toHaveCount(0)
-  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await dialog.getByRole('button', { name: 'Review demo order' }).click()
+  await expect(dialog.getByRole('img', { name: 'Demo QR code', exact: true })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Confirm demo order' })).toBeVisible()
+  await expect(dialog).toContainText('Demo order · no payment')
+  await dialog.getByRole('button', { name: 'Close' }).click()
 
   await page.reload()
   await expect(page.locator('html')).toHaveAttribute('lang', 'en')
@@ -154,14 +170,14 @@ test('orders multiple menu dishes with typed quantities and keeps all lines in h
   await expect(dialog.getByText('402.000đ', { exact: true })).toBeVisible()
   await expect(dialog.getByRole('status')).toContainText('8 phút 10 giây')
   await dialog.getByLabel('Ghi chú (không bắt buộc)').fill('Ít cay')
-  await dialog.getByRole('button', { name: 'Thanh toán bằng QR' }).click()
-  await expect(dialog.getByRole('heading', { name: 'Xác nhận đơn' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Xem lại đơn thử' }).click()
+  await expect(dialog.getByRole('heading', { name: 'Xác nhận đơn thử' })).toBeVisible()
   await expect(dialog.getByRole('status')).toContainText('8 phút 10 giây')
-  await expect(dialog.getByRole('img', { name: 'Mã QR', exact: true })).toBeVisible()
-  await expect(dialog.getByText(/mô phỏng|YouTube|demo/i)).toHaveCount(0)
+  await expect(dialog.getByRole('img', { name: 'Mã QR minh họa', exact: true })).toBeVisible()
+  await expect(dialog).toContainText('Đơn thử · không thu tiền')
   expect(submissions).toBe(0)
-  await dialog.getByRole('button', { name: 'Xác nhận đơn' }).click()
-  await expect(dialog.getByRole('heading', { name: 'Đặt trước thành công' })).toBeVisible()
+  await dialog.getByRole('button', { name: 'Xác nhận đơn thử' }).click()
+  await expect(dialog.getByRole('heading', { name: 'Đã ghi nhận đơn thử' })).toBeVisible()
   await expect(dialog.getByRole('heading', { name: 'Phiếu đặt món' })).toBeVisible()
   await expect(dialog).toContainText('19:23')
   await expect(dialog).toContainText(orderId)
@@ -177,4 +193,41 @@ test('orders multiple menu dishes with typed quantities and keeps all lines in h
   await expect(dialog.getByText(orderId, { exact: true })).toBeVisible()
   await expect(dialog.getByText('Ít cay', { exact: true })).toBeVisible()
   await expect(dialog).toContainText('3 × Cơm suất sườn nướng')
+})
+
+test('retries the same pending order after reopening and reloading the tab', async ({ page }) => {
+  const submitted: unknown[] = []
+  await page.route('**/api/preorders', async (route) => {
+    const order = route.request().postDataJSON()
+    submitted.push(order)
+    if (submitted.length === 1) {
+      await route.abort('failed')
+      return
+    }
+    await route.fulfill({ json: {
+      id: order.id, storeName: 'Kombo', note: order.note,
+      items: [{ itemName: 'Cơm bình dân thịt kho', quantity: 2, totalVnd: 78000 }],
+      totalVnd: 78000, orderedAtMs: 1797855300000, readyAtMs: 1797855420000,
+    } })
+  })
+  await page.goto('/')
+  const orderButton = page.getByTestId('store-card-osm-way-708550660').getByRole('button', { name: 'Đặt trước', exact: true })
+  const dialog = page.getByRole('dialog')
+  await orderButton.click()
+  await dialog.getByRole('spinbutton').fill('2')
+  await dialog.getByLabel('Ghi chú (không bắt buộc)').fill('Ít cay')
+  await dialog.getByRole('button', { name: 'Xem lại đơn thử' }).click()
+  const confirm = dialog.getByRole('button', { name: 'Xác nhận đơn thử' })
+  await confirm.click()
+  await expect(dialog.getByRole('alert')).toContainText('Chưa nhận được kết quả')
+  await dialog.getByRole('button', { name: 'Đóng', exact: true }).click()
+  await orderButton.click()
+  await expect(confirm).toBeVisible()
+  await page.reload()
+  await orderButton.click()
+  await expect(dialog).toContainText('2 ×')
+  await confirm.click()
+  await expect(dialog).toContainText('Đã ghi nhận đơn thử')
+  expect(submitted).toHaveLength(2)
+  expect(submitted[1]).toEqual(submitted[0])
 })

@@ -31,6 +31,7 @@ export interface MapViewProps {
   nodesById: Map<string, CampusNode>
   origin: string
   originLabel: string
+  gpsRouteNote?: string | null
   result: RankResult
   activityByStore: Map<string, StoreActivity>
   selectedStoreId: string | null
@@ -117,6 +118,7 @@ export function MapView({
   nodesById,
   origin,
   originLabel,
+  gpsRouteNote,
   result,
   activityByStore,
   selectedStoreId,
@@ -284,7 +286,7 @@ export function MapView({
       applyStoreMarkerState(entry, {
         storeName: store.name,
         statusText,
-        isHit: Boolean(hit),
+        isHit: Boolean(hit || unavailable?.reason === 'missing_snapshot'),
         isSelected,
         walkMeters,
       }, t)
@@ -315,7 +317,13 @@ export function MapView({
 
     map.invalidateSize({ pan: false })
     if (coords.length >= 2) {
-      L.polyline(coords, {
+      const streetCoords = gpsRouteNote ? coords.slice(1) : coords
+      if (gpsRouteNote) {
+        L.polyline(coords.slice(0, 2), {
+          color: '#b91c1c', weight: 4, dashArray: '6 6', interactive: false,
+        }).addTo(layer)
+      }
+      L.polyline(streetCoords, {
         color: '#ffffff',
         weight: 8,
         opacity: 0.92,
@@ -324,7 +332,7 @@ export function MapView({
         interactive: false,
       }).addTo(layer)
 
-      const routeLine = L.polyline(coords, {
+      L.polyline(streetCoords, {
         color: '#b91c1c',
         weight: 4.5,
         opacity: 0.95,
@@ -333,11 +341,11 @@ export function MapView({
         interactive: false,
       }).addTo(layer)
 
-      map.fitBounds(routeLine.getBounds(), { padding: [46, 46], maxZoom: 18, animate: false })
+      map.fitBounds(L.latLngBounds(coords), { padding: [46, 46], maxZoom: 18, animate: false })
     } else if (coords.length === 1) {
       map.setView(coords[0], 17, { animate: false })
     }
-  }, [nodesById, selectedRouteKey])
+  }, [nodesById, selectedRouteKey, gpsRouteNote])
 
   return (
     <section
@@ -378,6 +386,7 @@ export function MapView({
                 {t('Chưa có tuyến đi bộ.', 'Walking route unavailable.')}
               </p>
             )}
+            {gpsRouteNote && selectedWalk && <p className="store-distance">{gpsRouteNote}</p>}
 
             <StoreActivitySummary activity={activityByStore.get(selectedStore.store)} />
 
