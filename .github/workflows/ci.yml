@@ -39,3 +39,30 @@ jobs:
 
       - name: Build production bundle
         run: npm run build
+
+  browser:
+    name: Browser tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+        env:
+          HUST_PREORDER_DB: ${{ runner.temp }}/hust-preorders.sqlite3
+
+  python:
+    name: Python pipeline tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install pytest numpy scikit-learn
+      - run: python -m tools.build_order_history
+      - run: python -m pytest -q
