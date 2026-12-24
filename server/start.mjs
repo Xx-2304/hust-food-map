@@ -66,7 +66,7 @@ const server = useHttps
   ? createHttpsServer({ cert: readFileSync(resolve(tlsCert)), key: readFileSync(resolve(tlsKey)) }, handleRequest)
   : createHttpServer(handleRequest)
 
-const port = Number(process.env.HUST_PORT ?? process.env.PORT ?? 4173)
+const port = Number(process.env.HUST_PORT ?? 4173)
 const host = process.env.HUST_HOST ?? '0.0.0.0'
 server.listen(port, host, () => {
   const protocol = useHttps ? 'https' : 'http'
