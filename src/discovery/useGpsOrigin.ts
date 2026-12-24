@@ -1,12 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { nearestOrigin, nearestWalkNode } from '../map/route'
+import { haversineMeters, nearestOrigin, nearestWalkNode } from '../map/route'
 import { getOriginLabel } from './format'
 import type { CampusNode, DiscoveryDataset } from './types'
+
+const MAX_GPS_RADIUS_M = 1500
+const MAX_ACCEPTABLE_ACCURACY_M = 1000
+const NEAR_BUILDING_THRESHOLD_M = 250
 
 export interface GpsStatus {
   kind: 'idle' | 'loading' | 'ok' | 'error'
   message: string | null
   matchedOrigin?: string
+  distanceMeters?: number
+  accuracyMeters?: number
 }
 
 export function useGpsOrigin(
@@ -51,8 +57,19 @@ export function useGpsOrigin(
 
     const handleSuccess = (pos: GeolocationPosition) => {
       if (reqId !== reqIdRef.current) return
-      const { latitude, longitude } = pos.coords
-      const matched = nearestOrigin(data.nodes, latitude, longitude, 1500)
+      const { latitude, longitude, accuracy } = pos.coords
+      const accuracyMeters = Number.isFinite(accuracy) && accuracy > 0 ? Math.round(accuracy) : undefined
+
+      if (accuracyMeters !== undefined && accuracyMeters > MAX_ACCEPTABLE_ACCURACY_M) {
+        setGpsLocation(null)
+        setGpsStatus({
+          kind: 'error',
+          message: `Tín hiệu định vị quá yếu (sai số ±${accuracyMeters} m) — hãy bật định vị chính xác trên điện thoại hoặc chọn tòa thủ công.`,
+        })
+        return
+      }
+
+      const matched = nearestOrigin(data.nodes, latitude, longitude, MAX_GPS_RADIUS_M)
       if (matched === null) {
         setGpsLocation(null)
         setGpsStatus({
@@ -61,13 +78,20 @@ export function useGpsOrigin(
         })
         return
       }
+
       const matchedNode = data.nodes.find((n) => n.node === matched)
+      const distanceMeters = matchedNode
+        ? Math.round(haversineMeters(latitude, longitude, matchedNode.lat, matchedNode.lng))
+        : 0
+      const matchedLabel = matchedNode ? getOriginLabel(matchedNode) : matched
       onOriginMatched(matched)
       setGpsLocation({ lat: latitude, lng: longitude })
       setGpsStatus({
         kind: 'ok',
         message: null,
-        matchedOrigin: matchedNode ? getOriginLabel(matchedNode) : matched,
+        matchedOrigin: matchedLabel,
+        distanceMeters,
+        accuracyMeters,
       })
     }
 
@@ -87,12 +111,10 @@ export function useGpsOrigin(
       handleSuccess,
       (err) => {
         if (reqId !== reqIdRef.current) return
-        // Permission denied: never retry.
         if (err.code === 1) {
           handleFinalError(err)
           return
         }
-        // Fallback once to coarse/network location if high-accuracy GPS timed out or failed indoors.
         navigator.geolocation.getCurrentPosition(
           handleSuccess,
           handleFinalError,
@@ -103,11 +125,11 @@ export function useGpsOrigin(
     )
   }
 
-  // Connect GPS directly to the nearest walk-graph node (including all 820 junctions)
-  // so routes don't detour backwards through one of the 5 coarse landmarks.
+  // Connect GPS directly to the nearest walk-graph node (including all junctions)
+  // so routes don't detour backwards through a coarse landmark.
   const routingData = useMemo(() => {
     if (!data || !gpsLocation) return data
-    const snapped = nearestWalkNode(data.nodes, data.paths, gpsLocation.lat, gpsLocation.lng, 1500)
+    const snapped = nearestWalkNode(data.nodes, data.paths, gpsLocation.lat, gpsLocation.lng, MAX_GPS_RADIUS_M)
     if (!snapped) return data
     const gpsNode: CampusNode = { node: 'browser-gps', label: 'GPS', kind: 'JUNCTION', ...gpsLocation }
     return {
@@ -123,5 +145,6 @@ export function useGpsOrigin(
     routingData,
     requestGps,
     clearGps,
+    nearBuildingThresholdM: NEAR_BUILDING_THRESHOLD_M,
   }
 }
