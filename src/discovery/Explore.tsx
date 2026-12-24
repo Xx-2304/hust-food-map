@@ -296,10 +296,6 @@ export function Explore() {
     : filter.origin
   const gpsRoute = routeOrigin !== filter.origin
   const routeOriginLabel = gpsRoute ? t('Vị trí GPS', 'GPS location') : t(originDisplayLabel)
-  const gpsRouteNote = gpsRoute ? t(
-    `Đoạn từ GPS đến ${t(originDisplayLabel)} tính theo đường thẳng. Đường đi thực tế có thể dài hơn.`,
-    `The GPS segment to ${t(originDisplayLabel)} uses straight-line distance. The actual walk may be longer.`,
-  ) : null
 
   const nextClassNode = nodesById.get(deadline.options.nextClass)
   const nextClassDisplayLabel = nextClassNode
@@ -419,7 +415,6 @@ export function Explore() {
                   : t('Đang tải dự báo thời gian chờ…', 'Loading wait forecasts…')}
               </p>
             )}
-            {gpsRouteNote && <p className="hours-notice text-sm">{gpsRouteNote}</p>}
             {selectedStore ? (
               <StoreDetails
                 key={selectedStore.store}
@@ -444,23 +439,24 @@ export function Explore() {
               />
             ) : (
               <div className="discovery-layout">
-                <section className="discovery-search" aria-labelledby="search-heading">
-                  <h2 id="search-heading">{t("Tìm món quanh Bách khoa")}</h2>
-                  <label className="search-field">
-                    <span className="sr-only">{t("Tìm món hoặc quán")}</span>
-                    <input
-                      id="search-input"
-                      ref={searchRef}
-                      type="search"
-                      placeholder={t("Tìm món hoặc quán")}
-                      value={filter.query}
-                      onChange={(e) => setFilter((prev) => ({ ...prev, query: e.target.value }))}
-                    />
-                  </label>
-                </section>
+                <div className="discovery-hub">
+                  <section className="discovery-search" aria-labelledby="search-heading">
+                    <h2 id="search-heading">{t("Tìm món quanh Bách khoa")}</h2>
+                    <label className="search-field">
+                      <span className="sr-only">{t("Tìm món hoặc quán")}</span>
+                      <input
+                        id="search-input"
+                        ref={searchRef}
+                        type="search"
+                        placeholder={t("Tìm món hoặc quán")}
+                        value={filter.query}
+                        onChange={(e) => setFilter((prev) => ({ ...prev, query: e.target.value }))}
+                      />
+                    </label>
+                  </section>
 
-                <aside className="discovery-controls" aria-label={t("Tùy chọn tìm quán")}>
-                  <div className="control-panel location-panel">
+                  <aside className="discovery-controls" aria-label={t("Tùy chọn tìm quán")}>
+                    <div className="location-panel">
                     <div className="min-w-0">
                       <label
                         htmlFor="origin-select"
@@ -878,7 +874,8 @@ export function Explore() {
                     </div>
                   </form>
 
-                </aside>
+                  </aside>
+                </div>
 
                 <div className="discovery-results">
                   <div className="results-toolbar">
@@ -1085,7 +1082,7 @@ export function Explore() {
             back: data ? route(data.paths, ordering.store.node, deadline.options.nextClass) : null,
             eatSec: Number(deadline.options.eatMin) * 60,
             bufferSec: Number(deadline.options.bufferMin) * 60,
-            routeNote: gpsRouteNote,
+            routeNote: null,
           }}
           onPlaced={ordering.onPlaced}
           onClose={() => setOrdering(null)}
@@ -1099,7 +1096,9 @@ export function Explore() {
             nodesById={nodesById}
             origin={routeOrigin}
             originLabel={routeOriginLabel}
-            gpsRouteNote={gpsRouteNote}
+            isGpsActive={gpsRoute}
+            gpsLoading={gpsStatus.kind === 'loading'}
+            onLocateMe={requestGps}
             result={mapResult}
             selectedStoreId={mapStoreId}
             deadlineByStore={deadlineByStore}

@@ -1,6 +1,6 @@
 import { useI18n } from '../i18n'
 import type { Translate } from '../translations'
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import L from 'leaflet'
 import type { DeadlineResult } from '../discovery/deadline'
 import {
@@ -18,6 +18,7 @@ import type {
   StoreHit,
   UnavailableStore,
 } from '../discovery/types'
+import { fetchStreetWalkingRoute, type StreetRoute } from './osrmRoute'
 import { route } from './route'
 
 const HUST_CENTER: L.LatLngExpression = [21.0049, 105.8448]
@@ -29,7 +30,9 @@ export interface MapViewProps {
   nodesById: Map<string, CampusNode>
   origin: string
   originLabel: string
-  gpsRouteNote?: string | null
+  isGpsActive?: boolean
+  gpsLoading?: boolean
+  onLocateMe?: () => void
   result: RankResult
   selectedStoreId: string | null
   deadlineByStore?: Map<string, DeadlineResult>
@@ -38,13 +41,13 @@ export interface MapViewProps {
   onOpenDetails: (storeId: string) => void
 }
 
-function makeOriginMarkerElement(label: string, t: Translate): HTMLSpanElement {
+function makeOriginMarkerElement(label: string, isGps: boolean, t: Translate): HTMLSpanElement {
   const marker = document.createElement('span')
   marker.dataset.testid = 'map-origin-marker'
-  marker.className = 'map-origin-pin'
+  marker.className = isGps ? 'map-gps-dot' : 'map-origin-pin'
   marker.setAttribute('role', 'img')
   marker.setAttribute('aria-label', `${t('Điểm xuất phát')}: ${label}`)
-  marker.textContent = '+'
+  if (!isGps) marker.textContent = '+'
   return marker
 }
 
@@ -115,7 +118,9 @@ export function MapView({
   nodesById,
   origin,
   originLabel,
-  gpsRouteNote,
+  isGpsActive = false,
+  gpsLoading = false,
+  onLocateMe,
   result,
   selectedStoreId,
   deadlineByStore,
@@ -132,6 +137,8 @@ export function MapView({
   const originLayerRef = useRef<L.LayerGroup | null>(null)
   const onSelectStoreRef = useRef(onSelectStore)
   const initialFitDoneRef = useRef(false)
+  const pendingFocusGpsRef = useRef(false)
+  const [streetRoute, setStreetRoute] = useState<{ key: string; route: StreetRoute } | null>(null)
 
   useEffect(() => {
     onSelectStoreRef.current = onSelectStore
@@ -171,7 +178,27 @@ export function MapView({
 
   const selectedRouteKey = selectedWalk ? selectedWalk.nodes.join('->') : ''
   const originNode = nodesById.get(origin)
+  const selectedStoreNode = selectedStore ? nodesById.get(selectedStore.node) : undefined
   const originCoordKey = originNode ? `${originNode.lat.toFixed(6)},${originNode.lng.toFixed(6)}` : ''
+  const osrmRouteKey = isGpsActive && originNode && selectedStoreNode
+    ? `${originCoordKey}->${selectedStoreNode.node}`
+    : ''
+  const activeStreetRoute = streetRoute?.key === osrmRouteKey ? streetRoute.route : null
+  const displayedWalk = activeStreetRoute
+    ? { meters: activeStreetRoute.meters, walkSec: activeStreetRoute.walkSec }
+    : selectedWalk
+
+  // Fetch real street-following pedestrian route when GPS is active to avoid straight crow-flies lines.
+  useEffect(() => {
+    if (!osrmRouteKey || !originNode || !selectedStoreNode) return
+    const controller = new AbortController()
+    fetchStreetWalkingRoute(originNode, selectedStoreNode, controller.signal).then((fetched) => {
+      if (!controller.signal.aborted && fetched) {
+        setStreetRoute({ key: osrmRouteKey, route: fetched })
+      }
+    })
+    return () => controller.abort()
+  }, [osrmRouteKey, originNode, selectedStoreNode])
 
   // Initialize Leaflet map once and tear it down cleanly on unmount (StrictMode safe).
   useEffect(() => {
@@ -214,7 +241,7 @@ export function MapView({
     }
   }, [])
 
-  // Fit map bounds once when stores load, without tearing down the map on GPS/origin updates.
+  // Fit map bounds once when stores load (including user's current origin/GPS so it is never off-screen).
   useEffect(() => {
     const map = mapRef.current
     if (!map || initialFitDoneRef.current || selectedRouteKey) return
@@ -222,33 +249,40 @@ export function MapView({
       const point = nodesById.get(store.node)
       return point ? [[point.lat, point.lng]] : []
     })
+    if (originNode) {
+      places.push([originNode.lat, originNode.lng])
+    }
     if (places.length > 0) {
       map.fitBounds(L.latLngBounds(places), { padding: [28, 32], maxZoom: 17, animate: false })
       initialFitDoneRef.current = true
     }
-  }, [data.stores, nodesById, selectedRouteKey])
+  }, [data.stores, nodesById, originNode, selectedRouteKey])
 
-  // Render origin marker.
+  // Render origin/GPS marker and pan to GPS if user just pressed the Focus button.
   useEffect(() => {
     const layer = originLayerRef.current
     if (!layer) return
     layer.clearLayers()
 
-    const originNode = nodesById.get(origin)
     if (!originNode) return
 
     const icon = L.divIcon({
       className: 'hust-map-pin',
-      html: makeOriginMarkerElement(originLabel, t),
+      html: makeOriginMarkerElement(originLabel, isGpsActive, t),
       iconSize: [0, 0],
       iconAnchor: [0, 0],
     })
     L.marker([originNode.lat, originNode.lng], {
       icon,
       interactive: false,
-      zIndexOffset: 900,
+      zIndexOffset: 950,
     }).addTo(layer)
-  }, [nodesById, origin, originLabel, t])
+
+    if (pendingFocusGpsRef.current && isGpsActive && mapRef.current) {
+      mapRef.current.setView([originNode.lat, originNode.lng], 17, { animate: true })
+      pendingFocusGpsRef.current = false
+    }
+  }, [originNode, originLabel, isGpsActive, t])
 
   // Keep store markers mounted and update style/ARIA in place so keyboard focus persists.
   useEffect(() => {
@@ -306,57 +340,76 @@ export function MapView({
     }
   }, [data.stores, nodesById, hitByStore, unavailableByStore, selectedStoreId, t])
 
-  // Draw walking polyline along Walk.nodes and fit bounds only when the actual route path changes.
+  // Draw walking polyline: prefer real street-following OSRM geometry when GPS is active;
+  // fall back to campus walking graph without drawing straight crow-flies lines.
   useEffect(() => {
     const map = mapRef.current
     const layer = routeLayerRef.current
     if (!map || !layer) return
     layer.clearLayers()
 
-    if (!selectedRouteKey) return
+    if (!selectedRouteKey && !activeStreetRoute) return
 
-    const coords: L.LatLngTuple[] = []
-    for (const nodeId of selectedRouteKey.split('->')) {
-      const node = nodesById.get(nodeId)
-      if (node) coords.push([node.lat, node.lng])
+    let coords: L.LatLngTuple[] = []
+    if (activeStreetRoute) {
+      coords = activeStreetRoute.coords
+    } else {
+      const nodeIds = selectedRouteKey.split('->')
+      // When falling back to the campus graph under GPS, skip the synthetic straight-line jump
+      // if there are already at least 2 real street nodes.
+      const streetNodeIds = isGpsActive && nodeIds[0] === 'browser-gps' && nodeIds.length >= 3
+        ? nodeIds.slice(1)
+        : nodeIds
+      for (const nodeId of streetNodeIds) {
+        const node = nodesById.get(nodeId)
+        if (node) coords.push([node.lat, node.lng])
+      }
     }
 
     map.invalidateSize({ pan: false })
     if (coords.length >= 2) {
-      const hasGpsSegment = Boolean(gpsRouteNote)
-      const streetCoords = hasGpsSegment ? coords.slice(1) : coords
-      if (hasGpsSegment) {
-        L.polyline(coords.slice(0, 2), {
-          color: '#b91c1c', weight: 4, dashArray: '6 6', interactive: false,
-        }).addTo(layer)
-      }
-      if (streetCoords.length >= 2) {
-        L.polyline(streetCoords, {
-          color: '#ffffff',
-          weight: 8,
-          opacity: 0.92,
-          lineCap: 'round',
-          lineJoin: 'round',
-          interactive: false,
-        }).addTo(layer)
+      L.polyline(coords, {
+        color: '#ffffff',
+        weight: 8,
+        opacity: 0.92,
+        lineCap: 'round',
+        lineJoin: 'round',
+        interactive: false,
+      }).addTo(layer)
 
-        L.polyline(streetCoords, {
-          color: '#b91c1c',
-          weight: 4.5,
-          opacity: 0.95,
-          lineCap: 'round',
-          lineJoin: 'round',
-          interactive: false,
-        }).addTo(layer)
-      }
+      L.polyline(coords, {
+        color: '#b91c1c',
+        weight: 4.5,
+        opacity: 0.95,
+        lineCap: 'round',
+        lineJoin: 'round',
+        interactive: false,
+      }).addTo(layer)
 
-      map.fitBounds(L.latLngBounds(coords), { padding: [46, 46], maxZoom: 18, animate: false })
+      const boundsPoints: L.LatLngTuple[] = originNode
+        ? [...coords, [originNode.lat, originNode.lng]]
+        : coords
+      map.fitBounds(L.latLngBounds(boundsPoints), { padding: [46, 46], maxZoom: 18, animate: false })
       initialFitDoneRef.current = true
     } else if (coords.length === 1) {
       map.setView(coords[0], 17, { animate: false })
       initialFitDoneRef.current = true
     }
-  }, [nodesById, selectedRouteKey, gpsRouteNote, originCoordKey])
+  }, [nodesById, selectedRouteKey, isGpsActive, originCoordKey, activeStreetRoute, originNode])
+
+  function handleFocusCurrentLocation() {
+    const map = mapRef.current
+    if (isGpsActive && originNode && map) {
+      map.setView([originNode.lat, originNode.lng], 17, { animate: true })
+      return
+    }
+    if (onLocateMe) {
+      pendingFocusGpsRef.current = true
+      onLocateMe()
+    } else if (originNode && map) {
+      map.setView([originNode.lat, originNode.lng], 17, { animate: true })
+    }
+  }
 
   return (
     <section
@@ -364,11 +417,27 @@ export function MapView({
       data-testid="osm-map-section"
       className="map-panel"
     >
-      <div
-        ref={containerRef}
-        className="map-canvas"
-        aria-label={t("Khung bản đồ tương tác khu vực Bách khoa")}
-      />
+      <div className="map-canvas-wrap">
+        <div
+          ref={containerRef}
+          className="map-canvas"
+          aria-label={t("Khung bản đồ tương tác khu vực Bách khoa")}
+        />
+        <button
+          type="button"
+          data-testid="map-locate-btn"
+          className="map-locate-btn"
+          disabled={gpsLoading}
+          aria-label={t('Tập trung vào vị trí hiện tại', 'Focus on current location')}
+          title={t('Vị trí hiện tại', 'Current location')}
+          onClick={handleFocusCurrentLocation}
+        >
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v3m0 14v3M2 12h3m14 0h3" />
+          </svg>
+        </button>
+      </div>
 
       {/* Accessible route summary & action panel */}
       {selectedStore ? (
@@ -385,19 +454,18 @@ export function MapView({
                 <h2 className="store-title">{selectedStore.name}</h2>
                 {selectedStore.address && <p className="store-distance">{selectedStore.address}</p>}
               </div>
-              {selectedWalk && (
+              {displayedWalk && (
                 <span className="store-price">
-                  {selectedWalk.meters} m · ~{formatDuration(selectedWalk.walkSec, t)}
+                  {displayedWalk.meters} m · ~{formatDuration(displayedWalk.walkSec, t)}
                 </span>
               )}
             </div>
 
-            {!selectedWalk && (
+            {!displayedWalk && (
               <p className="mt-1.5 text-sm">
                 {t('Chưa có tuyến đi bộ.', 'Walking route unavailable.')}
               </p>
             )}
-            {gpsRouteNote && selectedWalk && <p className="store-distance">{gpsRouteNote}</p>}
 
             {selectedHit && (
               <div className="mt-2 forecast-grid text-xs">
@@ -427,7 +495,6 @@ export function MapView({
                 <span className="deadline-verdict">{t('Gọi tại quán')}: {selectedDeadline.walkIn.label}</span>
               </div>
             )}
-
           </div>
           <div className="map-actions">
             <button

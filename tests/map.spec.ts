@@ -12,6 +12,25 @@ test.beforeEach(async ({ page }) => {
   await page.route('https://tile.openstreetmap.org/**', (route) =>
     route.fulfill({ status: 200, contentType: 'image/png', body: TINY_PNG }),
   )
+  await page.route('https://routing.openstreetmap.de/**', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        code: 'Ok',
+        routes: [{
+          distance: 520,
+          geometry: {
+            coordinates: [
+              [105.840511, 21.004773],
+              [105.84145, 21.00505],
+              [105.844603, 21.002183],
+            ],
+          },
+        }],
+      }),
+    }),
+  )
 })
 
 test('shows 20 real pins, routes to the same place as the list and keeps filters', async ({ page }) => {
@@ -95,7 +114,7 @@ test('uses browser geolocation to select the nearest campus starting point', asy
   await expect(start).toHaveValue('D3')
 })
 
-test('counts the approximate GPS segment in the route distance', async ({ page, context }) => {
+test('keeps GPS marker on the map, shows street route without crow-flies note, and supports locate button', async ({ page, context }) => {
   await context.grantPermissions(['geolocation'])
   await context.setGeolocation({ latitude: 21.004773, longitude: 105.840511, accuracy: 10 })
   await page.goto('/')
@@ -107,8 +126,12 @@ test('counts the approximate GPS segment in the route distance', async ({ page, 
   const distance = async () => Number((await card.locator('.store-distance').innerText()).match(/(\d+) m/)?.[1])
   const gpsDistance = await distance()
   await card.getByRole('button', { name: 'Bản đồ' }).click()
-  await expect(page.getByTestId('route-preview')).toContainText('tính theo đường thẳng')
-  await expect(page.locator('.leaflet-overlay-pane path[stroke-dasharray]')).toHaveCount(1)
+  await expect(page.getByTestId('route-preview')).not.toContainText('tính theo đường thẳng')
+  await expect(page.locator('.leaflet-overlay-pane path[stroke-dasharray]')).toHaveCount(0)
+  await expect(page.getByTestId('map-origin-marker')).toHaveClass(/map-gps-dot/)
+  const locateBtn = page.getByTestId('map-locate-btn')
+  await expect(locateBtn).toBeVisible()
+  await locateBtn.click()
   await page.getByRole('dialog').getByRole('button', { name: 'Quay lại' }).click()
   await origin.selectOption(anchor === 'D3' ? 'C1' : 'D3')
   await origin.selectOption(anchor)
