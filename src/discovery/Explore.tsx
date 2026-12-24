@@ -103,7 +103,7 @@ export function Explore() {
   const handleOriginMatched = useCallback((matchedOrigin: string) => {
     setFilter((prev) => ({ ...prev, origin: matchedOrigin }))
   }, [])
-  const { gpsStatus, routingData, requestGps, clearGps } = useGpsOrigin(data, handleOriginMatched)
+  const { gpsStatus, routingData, requestGps, clearGps, nearBuildingThresholdM } = useGpsOrigin(data, handleOriginMatched)
   const [deadline, setDeadline] = useState<{ options: ClassOptions; startsAtMs: number | null }>({
     options: initialClassOptions,
     startsAtMs: null,
@@ -187,7 +187,17 @@ export function Explore() {
 
   const origins = useMemo(() => {
     if (!data) return []
-    return data.nodes.filter((n) => n.kind === 'CLASSROOM' || n.kind === 'GATE')
+    const rankGroup = (node: CampusNode) => {
+      if (node.node.startsWith('D')) return 0
+      if (node.node.startsWith('C')) return 1
+      if (node.node.startsWith('B')) return 2
+      if (node.node === 'LIBRARY') return 3
+      if (node.node === 'TC') return 4
+      return 5
+    }
+    return data.nodes
+      .filter((n) => n.kind === 'CLASSROOM' || n.kind === 'GATE')
+      .sort((a, b) => rankGroup(a) - rankGroup(b) || a.node.localeCompare(b.node, 'vi', { numeric: true }))
   }, [data])
 
   const routeOrigin = routingData !== data ? 'browser-gps' : filter.origin
@@ -494,7 +504,25 @@ export function Explore() {
                           }`}
                         >
                           {gpsStatus.matchedOrigin
-                            ? t(`Đã chọn điểm xuất phát gần bạn: ${t(gpsStatus.matchedOrigin)}.`, `Selected the nearest starting point: ${t(gpsStatus.matchedOrigin)}.`)
+                            ? (() => {
+                              const building = t(gpsStatus.matchedOrigin)
+                              const dist = gpsStatus.distanceMeters ?? 0
+                              const acc = gpsStatus.accuracyMeters
+                              const accText = acc ? t(` (sai số ±${acc} m)`, ` (±${acc} m accuracy)`) : ''
+                              const indoorHint = acc && acc > 300
+                                ? t(' — tín hiệu trong nhà có thể lệch, bạn có thể chọn tòa thủ công.', ' — indoor signal may be imprecise; you can pick a building manually.')
+                                : ''
+                              if (dist > nearBuildingThresholdM) {
+                                return t(
+                                  `Đang dùng vị trí GPS của bạn — cách ${building} ~${dist} m${accText}.${indoorHint}`,
+                                  `Using your GPS location — ~${dist} m from ${building}${accText}.${indoorHint}`,
+                                )
+                              }
+                              return t(
+                                `Đã chọn điểm xuất phát gần bạn: ${building}${accText}.${indoorHint}`,
+                                `Selected the nearest starting point: ${building}${accText}.${indoorHint}`,
+                              )
+                            })()
                             : t(gpsStatus.message ?? '')}
                         </p>
                       )}
