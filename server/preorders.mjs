@@ -4,10 +4,11 @@ import { DatabaseSync } from 'node:sqlite'
 import { laneAvailability, schedulePortions } from '../shared/preorderSchedule.mjs'
 
 const defaultDb = new URL('../data/preorders.sqlite3', import.meta.url)
-const catalogFile = new URL('../public/data/discovery.json', import.meta.url)
-const waitFile = new URL('../public/data/wait.json', import.meta.url)
+const defaultDataDir = new URL('../public/data/', import.meta.url)
 const apiPath = '/api/preorders'
 const maxPortionsPerDish = 99
+const orderRetentionMs = 24 * 60 * 60 * 1000
+const rateLimitWindowMs = 60_000
 
 function sendJson(response, status, data) {
   response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
@@ -42,13 +43,21 @@ function baseQueue(wait, store, minute, weekday) {
   return row[lower] + (row[next] - row[lower]) * (slot - lower)
 }
 
-export function createPreorderApi({ dbPath = defaultDb, clock = Date.now } = {}) {
+export function createPreorderApi({
+  dbPath = defaultDb,
+  dataDir = defaultDataDir,
+  clock = Date.now,
+  rateLimitPerMin = 30,
+} = {}) {
+  const catalogFile = new URL('discovery.json', dataDir)
+  const waitFile = new URL('wait.json', dataDir)
   let db
   let catalog
   let wait
   let boundaryTimer
   let heartbeat
   const listeners = new Set()
+  const recentSubmissions = new Map()
 
   function database() {
     if (!db) {
@@ -98,14 +107,40 @@ export function createPreorderApi({ dbPath = defaultDb, clock = Date.now } = {})
     return { ...order, reservations: order.reservations === null ? null : JSON.parse(order.reservations) }
   }
 
+  function dropListener(response) {
+    listeners.delete(response)
+    if (!listeners.size) {
+      clearTimeout(boundaryTimer)
+      clearInterval(heartbeat)
+      heartbeat = undefined
+    }
+  }
+
+  function safeWrite(response, chunk) {
+    try {
+      if (response.destroyed || response.writableEnded) {
+        dropListener(response)
+        return
+      }
+      response.write(chunk)
+    } catch {
+      dropListener(response)
+      try {
+        response.end()
+      } catch {
+        // Ignore errors while tearing down a broken client socket.
+      }
+    }
+  }
+
   function publish(subscriber) {
     clearTimeout(boundaryTimer)
     if (!listeners.size) return
     const now = clock()
     const orders = activeOrders(now)
     const frame = `data: ${JSON.stringify(orders)}\n\n`
-    if (subscriber) subscriber.write(frame)
-    else for (const response of listeners) response.write(frame)
+    if (subscriber) safeWrite(subscriber, frame)
+    else for (const response of [...listeners]) safeWrite(response, frame)
     let boundary = Infinity
     for (const order of orders) {
       boundary = Math.min(boundary, order.startsAtMs > now ? order.startsAtMs : order.readyAtMs)
@@ -114,7 +149,7 @@ export function createPreorderApi({ dbPath = defaultDb, clock = Date.now } = {})
       }
     }
     if (Number.isFinite(boundary)) {
-      boundaryTimer = setTimeout(publish, boundary - now + 5)
+      boundaryTimer = setTimeout(publish, Math.max(5, boundary - now + 5))
       boundaryTimer.unref()
     }
   }
@@ -127,16 +162,11 @@ export function createPreorderApi({ dbPath = defaultDb, clock = Date.now } = {})
     })
     response.flushHeaders()
     listeners.add(response)
-    response.on('close', () => {
-      listeners.delete(response)
-      if (!listeners.size) {
-        clearTimeout(boundaryTimer)
-        clearInterval(heartbeat)
-        heartbeat = undefined
-      }
-    })
+    const cleanup = () => dropListener(response)
+    response.on('close', cleanup)
+    response.on('error', cleanup)
     heartbeat ??= setInterval(() => {
-      for (const listener of listeners) listener.write(': keepalive\n\n')
+      for (const listener of [...listeners]) safeWrite(listener, ': keepalive\n\n')
     }, 15000).unref()
     publish(response)
   }
@@ -232,6 +262,7 @@ export function createPreorderApi({ dbPath = defaultDb, clock = Date.now } = {})
         receipt.itemName = items[0].itemName
         receipt.quantity = items[0].quantity
       }
+      connection.prepare('DELETE FROM preorder WHERE readyAtMs < ?').run(orderedAtMs - orderRetentionMs)
       connection.prepare(`
         INSERT INTO preorder (id, store, item, quantity, startsAtMs, readyAtMs, prepSec, receipt, reservations)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -270,6 +301,19 @@ export function createPreorderApi({ dbPath = defaultDb, clock = Date.now } = {})
     if (request.headers['content-type']?.split(';')[0] !== 'application/json') {
       sendJson(response, 415, { error: 'invalid_content_type' })
       return
+    }
+    if (!estimateOnly && rateLimitPerMin > 0) {
+      const clientKey = request.socket?.remoteAddress ?? 'unknown'
+      const now = clock()
+      const cutoff = now - rateLimitWindowMs
+      const timestamps = (recentSubmissions.get(clientKey) ?? []).filter((ts) => ts > cutoff)
+      if (timestamps.length >= rateLimitPerMin) {
+        recentSubmissions.set(clientKey, timestamps)
+        sendJson(response, 429, { error: 'rate_limited' })
+        return
+      }
+      timestamps.push(now)
+      recentSubmissions.set(clientKey, timestamps)
     }
 
     let input = ''

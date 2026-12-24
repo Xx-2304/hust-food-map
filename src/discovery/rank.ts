@@ -1,6 +1,6 @@
 import { vietnamese, type Translate } from '../translations'
 import { formatDuration, formatVnd } from './formatValues'
-import { route } from '../map/route'
+import { routeAll } from '../map/route'
 import {
   getLearnedStoreState,
   getOperatingBoundsMin,
@@ -231,6 +231,7 @@ export function rank(
   const matchPriorityByStore = new Map<string, number>()
   const unavailable: UnavailableStore[] = []
   const feeExclusions: FeeExclusion[] = []
+  const routesFromOrigin = routeAll(data.paths, filter.origin)
 
   for (const store of data.stores) {
     const storeItems = menuByStore.get(store.store) ?? []
@@ -264,7 +265,7 @@ export function rank(
 
     const orders = preorders?.get(store.store)
     const load = orders?.length ? { orders, lanes: store.lanes } : undefined
-    const walk = route(data.paths, filter.origin, store.node)
+    const walk = routesFromOrigin.to(store.node)
     const isDemoClosed = filter.mode === 'demo' && openByStore.get(store.store) === false
     const snapshot = filter.mode === 'demo' ? (snapshotByStore.get(store.store) ?? null) : null
     const liveLoadSec = filter.mode === 'live' && waitTable ? getStoreLoadSec(waitTable, store.store, trendNow, load) : null

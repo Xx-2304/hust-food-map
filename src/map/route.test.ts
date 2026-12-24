@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import discoveryJson from '../../tests/fixtures/demo-discovery.json'
 import type { DiscoveryDataset, PathEdge } from '../discovery/types'
-import { nearestOrigin, route } from './route'
+import { nearestOrigin, nearestWalkNode, route, routeAll } from './route'
 
 const data = discoveryJson as unknown as DiscoveryDataset
 
@@ -51,5 +51,23 @@ describe('nearestOrigin', () => {
   it('returns null when outside default or custom radius', () => {
     expect(nearestOrigin(data.nodes, 21.05, 105.9)).toBeNull()
     expect(nearestOrigin(data.nodes, 21.00438, 105.84542, 10)).toBeNull()
+  })
+})
+
+describe('routeAll & nearestWalkNode', () => {
+  it('matches route() results across all targets from a single Dijkstra run', () => {
+    const tree = routeAll(data.paths, 'D3')
+    for (const target of ['A', 'B', 'F', 'SHOP_J', 'D3']) {
+      expect(tree.to(target)).toEqual(route(data.paths, 'D3', target))
+    }
+    expect(tree.to('NON_EXISTENT')).toBeNull()
+  })
+
+  it('snaps GPS to the closest connected walk graph node instead of detouring via landmarks', () => {
+    // Coordinates right at store A (21.00438, 105.84542) should snap to A (0m), not D3 (~60m away)
+    const snapped = nearestWalkNode(data.nodes, data.paths, 21.00438, 105.84542)
+    expect(snapped?.node.node).toBe('A')
+    expect(snapped?.meters).toBe(0)
+    expect(nearestWalkNode(data.nodes, data.paths, 21.05, 105.9)).toBeNull()
   })
 })

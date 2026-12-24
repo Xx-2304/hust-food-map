@@ -68,7 +68,9 @@ test('opens an all-places map at full viewport size and searching returns to the
   await expect(map).toBeVisible()
   expect(await map.boundingBox()).toMatchObject({ x: 0, y: 0, width: 360, height: 800 })
   await expect(map.locator('[data-testid^="map-store-marker-"]')).toHaveCount(20)
-  await map.getByRole('searchbox').fill('highlands')
+  const mapSearch = map.getByRole('searchbox')
+  await mapSearch.fill('highlands')
+  await mapSearch.press('Enter')
 
   await expect(map).toHaveCount(0)
   await expect(search).toHaveValue('highlands')

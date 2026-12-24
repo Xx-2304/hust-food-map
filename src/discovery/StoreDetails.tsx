@@ -93,14 +93,12 @@ export function StoreDetails({
           <div className="min-w-0">
             <h2 className="store-details-title mt-1">{store.name}</h2>
           </div>
-          <span
-            className="store-status"
-          >
+          <span className="store-status" data-load={loadLevel}>
             {statusLabel}
           </span>
         </div>
 
-        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm text-slate-600">
+        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm text-[var(--muted)]">
           {store.address && (
             <a className="underline underline-offset-2" href={store.source_url} target="_blank" rel="noreferrer">
               {store.address}
@@ -109,7 +107,7 @@ export function StoreDetails({
           {walk && (
             <span className="tabular-nums">
               {t(`Đi bộ từ ${t(originLabel)}:`, `Walk from ${t(originLabel)}:`)}{' '}
-              <strong className="font-semibold text-slate-800">
+              <strong className="font-semibold text-[var(--ink)]">
                 {walk.meters} m (~{formatDuration(walk.walkSec, t)})
               </strong>
             </span>
@@ -148,7 +146,7 @@ export function StoreDetails({
             <h3 className="menu-heading">
               {t('Giờ nhận 1 phần', 'Pickup time for 1 portion')} · {hit.item.name}
             </h3>
-            <span className="text-sm font-bold tabular-nums text-slate-900">
+            <span className="store-price">
               {formatVnd(hit.totalPriceVnd, t)}
             </span>
           </div>
@@ -234,22 +232,22 @@ export function StoreDetails({
               <p className="forecast-time mt-2">
                 {formatVnClock(hit.timing.walkIn.readyAtUtcSec)}
               </p>
-              <p className="text-xs text-slate-700">
+              <p className="text-xs text-[var(--muted)]">
                 {t("Tổng thời gian:", "Total time:")} {formatDuration(hit.timing.walkIn.totalSec, t)}
               </p>
-              <dl className="mt-2.5 space-y-1 border-t border-slate-200 pt-2 text-xs text-slate-800">
+              <dl className="mt-2.5 space-y-1 border-t border-[var(--line)] pt-2 text-xs">
                 <div className="flex justify-between gap-2">
-                  <dt className="text-slate-600">{t("Đi bộ tới quán")}</dt>
+                  <dt className="text-[var(--muted)]">{t("Đi bộ tới quán")}</dt>
                   <dd className="font-medium tabular-nums">
                     {formatDuration(hit.timing.walkSec, t)}
                   </dd>
                 </div>
                 <div className="flex justify-between gap-2">
-                  <dt>{t('Chờ tại quầy', 'Counter wait')}</dt>
+                  <dt className="text-[var(--muted)]">{t('Chờ tại quầy', 'Counter wait')}</dt>
                   <dd className="font-medium tabular-nums">{formatDuration(hit.timing.walkIn.waitAtStoreSec, t)}</dd>
                 </div>
                 <div className="flex justify-between gap-2">
-                  <dt>{t('Chuẩn bị món', 'Preparation')}</dt>
+                  <dt className="text-[var(--muted)]">{t('Chuẩn bị món', 'Preparation')}</dt>
                   <dd className="font-medium tabular-nums">{formatDuration(hit.timing.walkIn.serviceSec, t)}</dd>
                 </div>
               </dl>
@@ -257,7 +255,7 @@ export function StoreDetails({
           </div>
 
           {(hit.comparisonReason || hit.timing.savedWaitSec > 0) && (
-            <p className="mt-3 rounded-xl bg-slate-100 px-3 py-2 text-xs font-medium text-slate-800">
+            <p className="store-reason">
               {hit.comparisonReason ??
                 t(
                   `Nếu chọn đặt trước và xuất phát đúng giờ, bạn tránh chờ ${formatDuration(hit.timing.savedWaitSec, t)} tại quầy.`,
@@ -269,18 +267,18 @@ export function StoreDetails({
           {deadline && (
             <div
               data-testid="details-deadline"
-              className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3"
+              className="mt-3 rounded-xl border border-[var(--line)] bg-[#f4eee4] p-3"
             >
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <h4 className="forecast-label">
                   {t('Tính giờ đến lớp', 'Check class arrival time')} ({t(nextClassLabel)})
                 </h4>
-                <span className="text-[11px] tabular-nums text-slate-600">
+                <span className="text-xs tabular-nums text-[var(--muted)]">
                   {t('Còn', 'Left')} {formatDuration(deadline.availableSec, t)} · {t('ăn', 'eating')}{' '}
                   {formatDuration(deadline.eatSec, t)} · {t('dự phòng', 'buffer')} {formatDuration(deadline.bufferSec, t)}
                 </span>
               </div>
-              <p className="mt-1 text-xs text-slate-600 tabular-nums">
+              <p className="mt-1 text-xs text-[var(--muted)] tabular-nums">
                 {deadline.back
                   ? `${t('Quãng về lớp:', 'Walk back to class:')} ${deadline.back.meters} m (~${formatDuration(deadline.back.walkSec, t)})`
                   : t("Chưa xác định được đường về lớp")}

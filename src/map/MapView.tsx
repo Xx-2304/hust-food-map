@@ -14,12 +14,10 @@ import type {
   DiscoveryDataset,
   FoodGroup,
   Store,
-  StoreActivity,
   RankResult,
   StoreHit,
   UnavailableStore,
 } from '../discovery/types'
-import { StoreActivitySummary } from '../discovery/StoreActivitySummary'
 import { route } from './route'
 
 const HUST_CENTER: L.LatLngExpression = [21.0049, 105.8448]
@@ -33,7 +31,6 @@ export interface MapViewProps {
   originLabel: string
   gpsRouteNote?: string | null
   result: RankResult
-  activityByStore: Map<string, StoreActivity>
   selectedStoreId: string | null
   deadlineByStore?: Map<string, DeadlineResult>
   nextClassLabel?: string
@@ -120,7 +117,6 @@ export function MapView({
   originLabel,
   gpsRouteNote,
   result,
-  activityByStore,
   selectedStoreId,
   deadlineByStore,
   nextClassLabel,
@@ -135,6 +131,7 @@ export function MapView({
   const storeMarkersRef = useRef<Map<string, StoreMarkerEntry>>(new Map())
   const originLayerRef = useRef<L.LayerGroup | null>(null)
   const onSelectStoreRef = useRef(onSelectStore)
+  const initialFitDoneRef = useRef(false)
 
   useEffect(() => {
     onSelectStoreRef.current = onSelectStore
@@ -173,6 +170,8 @@ export function MapView({
   }, [data.paths, origin, selectedStore, selectedHit, selectedUnavailable])
 
   const selectedRouteKey = selectedWalk ? selectedWalk.nodes.join('->') : ''
+  const originNode = nodesById.get(origin)
+  const originCoordKey = originNode ? `${originNode.lat.toFixed(6)},${originNode.lng.toFixed(6)}` : ''
 
   // Initialize Leaflet map once and tear it down cleanly on unmount (StrictMode safe).
   useEffect(() => {
@@ -200,14 +199,6 @@ export function MapView({
     storesLayerRef.current = storesLayer
     originLayerRef.current = originLayer
 
-    const places = data.stores.flatMap((store): L.LatLngTuple[] => {
-      const point = nodesById.get(store.node)
-      return point ? [[point.lat, point.lng]] : []
-    })
-    if (places.length > 0) {
-      map.fitBounds(L.latLngBounds(places), { padding: [28, 32], maxZoom: 17, animate: false })
-    }
-
     const observer = new ResizeObserver(() => map.invalidateSize({ pan: false }))
     observer.observe(container)
 
@@ -219,8 +210,23 @@ export function MapView({
       storesLayerRef.current = null
       storeMarkersRef.current.clear()
       originLayerRef.current = null
+      initialFitDoneRef.current = false
     }
-  }, [data.stores, nodesById])
+  }, [])
+
+  // Fit map bounds once when stores load, without tearing down the map on GPS/origin updates.
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || initialFitDoneRef.current || selectedRouteKey) return
+    const places = data.stores.flatMap((store): L.LatLngTuple[] => {
+      const point = nodesById.get(store.node)
+      return point ? [[point.lat, point.lng]] : []
+    })
+    if (places.length > 0) {
+      map.fitBounds(L.latLngBounds(places), { padding: [28, 32], maxZoom: 17, animate: false })
+      initialFitDoneRef.current = true
+    }
+  }, [data.stores, nodesById, selectedRouteKey])
 
   // Render origin marker.
   useEffect(() => {
@@ -317,35 +323,40 @@ export function MapView({
 
     map.invalidateSize({ pan: false })
     if (coords.length >= 2) {
-      const streetCoords = gpsRouteNote ? coords.slice(1) : coords
-      if (gpsRouteNote) {
+      const hasGpsSegment = Boolean(gpsRouteNote)
+      const streetCoords = hasGpsSegment ? coords.slice(1) : coords
+      if (hasGpsSegment) {
         L.polyline(coords.slice(0, 2), {
           color: '#b91c1c', weight: 4, dashArray: '6 6', interactive: false,
         }).addTo(layer)
       }
-      L.polyline(streetCoords, {
-        color: '#ffffff',
-        weight: 8,
-        opacity: 0.92,
-        lineCap: 'round',
-        lineJoin: 'round',
-        interactive: false,
-      }).addTo(layer)
+      if (streetCoords.length >= 2) {
+        L.polyline(streetCoords, {
+          color: '#ffffff',
+          weight: 8,
+          opacity: 0.92,
+          lineCap: 'round',
+          lineJoin: 'round',
+          interactive: false,
+        }).addTo(layer)
 
-      L.polyline(streetCoords, {
-        color: '#b91c1c',
-        weight: 4.5,
-        opacity: 0.95,
-        lineCap: 'round',
-        lineJoin: 'round',
-        interactive: false,
-      }).addTo(layer)
+        L.polyline(streetCoords, {
+          color: '#b91c1c',
+          weight: 4.5,
+          opacity: 0.95,
+          lineCap: 'round',
+          lineJoin: 'round',
+          interactive: false,
+        }).addTo(layer)
+      }
 
       map.fitBounds(L.latLngBounds(coords), { padding: [46, 46], maxZoom: 18, animate: false })
+      initialFitDoneRef.current = true
     } else if (coords.length === 1) {
       map.setView(coords[0], 17, { animate: false })
+      initialFitDoneRef.current = true
     }
-  }, [nodesById, selectedRouteKey, gpsRouteNote])
+  }, [nodesById, selectedRouteKey, gpsRouteNote, originCoordKey])
 
   return (
     <section
@@ -387,8 +398,6 @@ export function MapView({
               </p>
             )}
             {gpsRouteNote && selectedWalk && <p className="store-distance">{gpsRouteNote}</p>}
-
-            <StoreActivitySummary activity={activityByStore.get(selectedStore.store)} />
 
             {selectedHit && (
               <div className="mt-2 forecast-grid text-xs">
