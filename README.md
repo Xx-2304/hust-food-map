@@ -21,7 +21,13 @@ npm start
 
 Chọn món và số phần, bấm **Xem lại đơn thử**, rồi bấm **Xác nhận đơn thử**. App không thu tiền hay gửi đơn tới quán. Mã QR minh họa dẫn tới video YouTube. Nếu chưa nhận được phản hồi, mở lại quán trong cùng tab để thử xác nhận lại đơn đang chờ. Phiếu đặt món được tạo khi máy chủ ghi nhận đơn và có thể xem lại trong **Đơn đã đặt** trên cùng trình duyệt. Số đơn và thời gian chờ được cập nhật trên các thiết bị đang kết nối cùng máy chủ qua Server-Sent Events.
 
-`npm run dev` và `npm start` đều phục vụ API đặt trước. Sau khi build và chạy `npm start`, các thiết bị trong cùng mạng có thể truy cập địa chỉ IP của máy chạy ứng dụng trên cổng 4173. Dùng `HUST_PORT` nếu cần đổi cổng. Dữ liệu đơn đã xác nhận được lưu ở `data/preorders.sqlite3`, có thể đổi đường dẫn bằng `HUST_PREORDER_DB`. Khi triển khai, cần chạy máy chủ Node và giữ tệp SQLite trên vùng lưu trữ bền vững.
+`npm run dev` và `npm start` đều phục vụ API đặt trước. Sau khi build và chạy `npm start`, các thiết bị trong cùng mạng có thể truy cập địa chỉ IP của máy chạy ứng dụng trên cổng 4173. Dùng `HUST_PORT` nếu cần đổi cổng. Để dùng GPS và cài ứng dụng PWA trên điện thoại qua mạng LAN, cần chạy HTTPS bằng cách đặt `HUST_TLS_CERT` và `HUST_TLS_KEY` (hoặc đặt sau reverse proxy HTTPS). Dữ liệu đơn đã xác nhận được lưu ở `data/preorders.sqlite3`, có thể đổi đường dẫn bằng `HUST_PREORDER_DB`. Khi triển khai, cần chạy máy chủ Node và giữ tệp SQLite trên vùng lưu trữ bền vững.
+
+## Cài đặt ứng dụng (PWA)
+
+Ứng dụng hỗ trợ cài đặt trực tiếp lên điện thoại và máy tính qua `manifest.webmanifest` và Service Worker (`public/sw.js`):
+- **Android / Chrome / Edge:** mở ứng dụng qua HTTPS (hoặc `localhost`), bấm nút **Cài app** trên thanh tiêu đề hoặc chọn *Cài đặt ứng dụng* trong menu trình duyệt.
+- **iPhone / iPad (Safari):** bấm nút **Cài app** để xem hướng dẫn hoặc chọn *Chia sẻ → Thêm vào MH chính*.
 
 ## Tạo lại dữ liệu
 

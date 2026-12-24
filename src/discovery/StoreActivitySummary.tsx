@@ -2,12 +2,15 @@ import { useI18n } from '../i18n'
 import { formatDurationCompact, formatVnClock } from './format'
 import type { StoreActivity } from './types'
 
-export function StoreActivitySummary({ activity }: { activity?: StoreActivity }) {
+export function StoreActivitySummary({ activity, compact = false }: { activity?: StoreActivity; compact?: boolean }) {
   const { t } = useI18n()
   if (!activity) return null
 
   return (
-    <dl className="store-activity" aria-label={t('Tình trạng quán ước tính', 'Estimated shop activity')}>
+    <dl
+      className={compact ? 'store-activity store-activity-compact' : 'store-activity'}
+      aria-label={t('Tình trạng quán ước tính', 'Estimated shop activity')}
+    >
       <div>
         <dt>{t('Lượt đến (15 phút)', 'Arrivals (15 min)')}</dt>
         <dd>{activity.arrivals}</dd>

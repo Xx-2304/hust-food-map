@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import hustLogo from '../../hust-logo.png'
+import { PwaInstallButton } from '../PwaInstallButton'
 import { Settings } from '../Settings'
 import { useI18n } from '../i18n'
 import { MapDialog } from '../map/MapDialog'
 import { MapView } from '../map/MapView'
-import { haversineMeters, nearestOrigin, route } from '../map/route'
+import { route } from '../map/route'
 import {
   CLASS_PERIODS,
   evaluateDeadline,
@@ -15,23 +16,19 @@ import { estimateStoreActivity, predictTrend10m } from './predict'
 import {
   BUDGET_PRESETS,
   DISTANCE_OPTIONS,
-  LOAD_META,
-  TREND_META,
   UNAVAILABLE_META,
   WAIT_OPTIONS,
   formatDuration,
-  formatDurationCompact,
-  formatVnClock,
   formatVnDateClock,
-  formatVnd,
   getOriginLabel,
   isOutsideOperatingHours,
 } from './format'
 import { rank } from './rank'
 import { PreorderDialog } from './PreorderDialog'
 import { OrderHistory } from './OrderHistory'
-import { StoreActivitySummary } from './StoreActivitySummary'
+import { StoreCard } from './StoreCard'
 import { StoreDetails } from './StoreDetails'
+import { useGpsOrigin } from './useGpsOrigin'
 import type {
   CampusNode,
   DiscoveryDataset,
@@ -103,19 +100,10 @@ export function Explore() {
   const deadlineButton = useRef<HTMLButtonElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const returnScrollRef = useRef(0)
-  const gpsReqIdRef = useRef(0)
-  const [gpsLocation, setGpsLocation] = useState<{ lat: number; lng: number } | null>(null)
-  const [gpsStatus, setGpsStatus] = useState<{
-    kind: 'idle' | 'loading' | 'ok' | 'error'
-    message: string | null
-    matchedOrigin?: string
-  }>({ kind: 'idle', message: null })
-
-  useEffect(() => {
-    return () => {
-      gpsReqIdRef.current += 1
-    }
+  const handleOriginMatched = useCallback((matchedOrigin: string) => {
+    setFilter((prev) => ({ ...prev, origin: matchedOrigin }))
   }, [])
+  const { gpsStatus, routingData, requestGps, clearGps } = useGpsOrigin(data, handleOriginMatched)
   const [deadline, setDeadline] = useState<{ options: ClassOptions; startsAtMs: number | null }>({
     options: initialClassOptions,
     startsAtMs: null,
@@ -175,8 +163,14 @@ export function Explore() {
   useEffect(() => {
     const stream = new EventSource('/api/preorders/events')
     stream.onmessage = (event) => {
-      setPreorders(JSON.parse(event.data) as ScheduledPreorder[])
-      setFilter((previous) => ({ ...previous, now: new Date() }))
+      try {
+        const parsed = JSON.parse(event.data)
+        if (!Array.isArray(parsed)) return
+        setPreorders(parsed as ScheduledPreorder[])
+        setFilter((previous) => ({ ...previous, now: new Date() }))
+      } catch {
+        // Ignore malformed SSE frames without crashing the UI.
+      }
     }
     return () => stream.close()
   }, [])
@@ -196,18 +190,6 @@ export function Explore() {
     return data.nodes.filter((n) => n.kind === 'CLASSROOM' || n.kind === 'GATE')
   }, [data])
 
-  const routingData = useMemo(() => {
-    if (!data || !gpsLocation) return data
-    const anchor = data.nodes.find((node) => node.node === filter.origin)
-    if (!anchor) return data
-    const gpsNode: CampusNode = { node: 'browser-gps', label: 'GPS', kind: 'JUNCTION', ...gpsLocation }
-    const meters = Math.round(haversineMeters(gpsNode.lat, gpsNode.lng, anchor.lat, anchor.lng))
-    return {
-      ...data,
-      nodes: [...data.nodes, gpsNode],
-      paths: [...data.paths, { node_a: gpsNode.node, node_b: anchor.node, meters }],
-    }
-  }, [data, gpsLocation, filter.origin])
   const routeOrigin = routingData !== data ? 'browser-gps' : filter.origin
 
   const nodesById = useMemo(() => {
@@ -386,58 +368,6 @@ export function Explore() {
     })
   }
 
-  function handleUseGps() {
-    if (!data) return
-    if (!window.isSecureContext) {
-      setGpsStatus({
-        kind: 'error',
-        message: 'Mở trang bằng HTTPS để dùng GPS, hoặc chọn điểm xuất phát thủ công.',
-      })
-      return
-    }
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      setGpsStatus({
-        kind: 'error',
-        message: 'Trình duyệt không hỗ trợ định vị GPS — hãy chọn điểm xuất phát thủ công.',
-      })
-      return
-    }
-    const reqId = ++gpsReqIdRef.current
-    setGpsStatus({ kind: 'loading', message: 'Đang xác định vị trí GPS…' })
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        if (reqId !== gpsReqIdRef.current) return
-        const matched = nearestOrigin(data.nodes, pos.coords.latitude, pos.coords.longitude, 1500)
-        if (matched === null) {
-          setGpsLocation(null)
-          setGpsStatus({
-            kind: 'error',
-            message: 'Bạn đang ở ngoài khu vực Bách khoa — hãy chọn điểm xuất phát thủ công',
-          })
-          return
-        }
-        const matchedNode = data.nodes.find((n) => n.node === matched)
-        setFilter((prev) => ({ ...prev, origin: matched }))
-        setGpsLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude })
-        setGpsStatus({
-          kind: 'ok',
-          message: null,
-          matchedOrigin: matchedNode ? getOriginLabel(matchedNode) : matched,
-        })
-      },
-      (err) => {
-        if (reqId !== gpsReqIdRef.current) return
-        setGpsLocation(null)
-        const msg =
-          err.code === 1
-            ? 'Bạn đã từ chối quyền GPS — hãy chọn điểm xuất phát thủ công.'
-            : 'Không thể lấy vị trí GPS — hãy chọn điểm xuất phát thủ công.'
-        setGpsStatus({ kind: 'error', message: msg })
-      },
-      { enableHighAccuracy: false, timeout: 8000, maximumAge: 0 },
-    )
-  }
-
   return (
     <div className="app-shell">
       <header className="app-header">
@@ -447,6 +377,7 @@ export function Explore() {
             <h1>Bách khoa Food Map</h1>
           </div>
           <div className="app-header-actions">
+            <PwaInstallButton />
             <OrderHistory />
             <Settings />
           </div>
@@ -533,10 +464,8 @@ export function Explore() {
                           aria-label={t("Điểm xuất phát")}
                           value={filter.origin}
                           onChange={(e) => {
-                            gpsReqIdRef.current += 1
-                            setGpsLocation(null)
+                            clearGps()
                             setFilter((prev) => ({ ...prev, origin: e.target.value }))
-                            setGpsStatus({ kind: 'idle', message: null })
                           }}
                           className="ui-field"
                         >
@@ -550,7 +479,7 @@ export function Explore() {
                           type="button"
                           data-testid="use-gps-btn"
                           disabled={gpsStatus.kind === 'loading'}
-                          onClick={handleUseGps}
+                          onClick={requestGps}
                           className="ui-button ui-button-secondary"
                         >
                           {gpsStatus.kind === 'loading' ? t("Đang tìm…") : t("Dùng GPS")}
@@ -560,7 +489,7 @@ export function Explore() {
                         <p
                           role={gpsStatus.kind === 'error' ? 'alert' : 'status'}
                           data-testid="gps-status"
-                          className={`mt-1 text-[11px] font-medium ${
+                          className={`mt-1.5 text-xs font-medium ${
                             gpsStatus.kind === 'error' ? 'text-rose-700' : 'text-emerald-800'
                           }`}
                         >
@@ -945,169 +874,18 @@ export function Explore() {
 
                   {result.hits.length > 0 ? (
                     <div className="store-list">
-                      {result.hits.map((hit) => {
-                        const loadInfo = LOAD_META[hit.loadLevel]
-                        const trendInfo = TREND_META[hit.trend10m.direction]
-                        const pre = hit.timing.preOrder
-                        const walkIn = hit.timing.walkIn
-
-                        return (
-                          <article
-                            key={hit.store.store}
-                            data-testid={`store-card-${hit.store.store}`}
-                            className="store-card"
-                          >
-                            {/* Header row */}
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="min-w-0">
-                                <h3 className="store-title">{hit.store.name}</h3>
-                                <p className="store-distance">
-                                  {hit.store.address ?? t(hit.store.store_type)} · {hit.walk.meters} m (~
-                                  {formatDuration(hit.walk.walkSec, t)})
-                                </p>
-                              </div>
-                              <span
-                                className="store-status"
-                              >
-                                {t(loadInfo.label)}
-                              </span>
-                            </div>
-
-                            <StoreActivitySummary activity={activityByStore.get(hit.store.store)} />
-
-                            {/* Matched item + price */}
-                            <div className="store-item">
-                              <div className="flex items-baseline justify-between gap-2">
-                                <span className="min-w-0 text-sm font-semibold">
-                                  {hit.item.name}
-                                </span>
-                                <span className="store-price">
-                                  {formatVnd(hit.totalPriceVnd, t)}
-                                </span>
-                              </div>
-                              {hit.item.required_vnd > 0 && (
-                                <p className="mt-0.5 text-[11px] text-amber-800 tabular-nums">
-                                  {t(
-                                    `Giá gốc ${formatVnd(hit.item.price_vnd, t)} + ${formatVnd(hit.item.required_vnd, t)} phụ phí bắt buộc`,
-                                    `${formatVnd(hit.item.price_vnd, t)} + ${formatVnd(hit.item.required_vnd, t)} required fee`,
-                                  )}
-                                </p>
-                              )}
-                            </div>
-
-                            {/* Side-by-side comparison */}
-                            <div className="forecast-grid">
-                              {/* Pre-order block */}
-                              <div
-                                className="forecast-option"
-                                data-priority={filter.orderMode === 'pre_order'}
-                              >
-                                <p className="forecast-label">
-                                  {t('Đặt trước ngay · 1 phần', 'Pre-order now · 1 portion')}
-                                </p>
-                                <p className="forecast-time">
-                                  {formatVnClock(pre.readyAtUtcSec)}
-                                </p>
-                                <p className="forecast-detail">
-                                  {pre.leaveInSec <= 0
-                                    ? t("Xuất phát ngay")
-                                    : t(
-                                        `Xuất phát sau ${formatDuration(pre.leaveInSec, t)} (${formatVnClock(pre.leaveAtUtcSec)})`,
-                                        `Leave in ${formatDuration(pre.leaveInSec, t)} (${formatVnClock(pre.leaveAtUtcSec)})`,
-                                      )}
-                                </p>
-                                <p className="forecast-detail forecast-caption">
-                                  {pre.leaveInSec > 0
-                                    ? t("Chờ nếu đi đúng giờ: 0 phút")
-                                    : t("Chờ quầy: 0 phút")}
-                                </p>
-                              </div>
-
-                              {/* Walk-in block */}
-                              <div
-                                className="forecast-option"
-                                data-priority={filter.orderMode === 'walk_in'}
-                              >
-                                <p className="forecast-label">
-                                  {t('Gọi tại quán · 1 phần', 'Order at the shop · 1 portion')}
-                                </p>
-                                <p className="forecast-time">
-                                  {formatVnClock(walkIn.readyAtUtcSec)}
-                                </p>
-                                <p className="forecast-detail tabular-nums">
-                                  {t('Đi bộ', 'Walk')} {formatDurationCompact(hit.timing.walkSec, t)} ·{' '}
-                                  {t('Chờ tại quầy', 'Counter wait')} {formatDurationCompact(walkIn.waitAtStoreSec, t)}
-                                </p>
-                                <p className="forecast-detail forecast-caption">
-                                  {t("Tổng:", "Total:")} {formatDuration(walkIn.totalSec, t)}
-                                </p>
-                              </div>
-                            </div>
-
-                            {/* Comparison reason */}
-                            {hit.comparisonReason && (
-                              <p className="store-reason">
-                                {hit.comparisonReason}
-                              </p>
-                            )}
-
-                            {/* Class deadline badge */}
-                            {deadlineByStore.has(hit.store.store) && (() => {
-                              const dl = deadlineByStore.get(hit.store.store)!
-                              return (
-                                <div
-                                  data-testid={`deadline-badge-${hit.store.store}`}
-                                  className="deadline-verdicts"
-                                >
-                                  <span
-                                    className="deadline-verdict"
-                                  >
-                                    {t("Đặt trước")}: {dl.preOrder.label}
-                                  </span>
-                                  <span
-                                    className="deadline-verdict"
-                                  >
-                                    {t("Gọi tại quán")}: {dl.walkIn.label}
-                                  </span>
-                                </div>
-                              )
-                            })()}
-
-                            {/* Bottom row: 10m trend + route/details CTAs */}
-                            <div className="store-footer">
-                              <span
-                                className="store-trend"
-                              >
-                                <span aria-hidden="true">{trendInfo.icon}</span>
-                                <span>{hit.trend10m.label}</span>
-                              </span>
-                              <div className="store-actions">
-                                <button
-                                  type="button"
-                                  onClick={() => handleShowRouteOnMap(hit.store.store)}
-                                  className="ui-button ui-button-secondary"
-                                >
-                                  {t("Bản đồ")}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => openStoreDetails(hit.store.store)}
-                                  className="ui-button ui-button-secondary"
-                                >
-                                  {t("Chi tiết & thực đơn")}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="ui-button ui-button-primary store-order-action"
-                                  onClick={() => setOrdering({ store: hit.store, items: [hit.item] })}
-                                >
-                                  {t('Đặt trước')}
-                                </button>
-                              </div>
-                            </div>
-                          </article>
-                        )
-                      })}
+                      {result.hits.map((hit) => (
+                        <StoreCard
+                          key={hit.store.store}
+                          hit={hit}
+                          activity={activityByStore.get(hit.store.store)}
+                          orderMode={filter.orderMode}
+                          deadline={deadlineByStore.get(hit.store.store)}
+                          onShowMap={handleShowRouteOnMap}
+                          onOpenDetails={(storeId) => openStoreDetails(storeId)}
+                          onPreorder={(store, item) => setOrdering({ store, items: [item] })}
+                        />
+                      ))}
                     </div>
                   ) : !outsideHours && (waitTable || !result.unavailable.some((entry) => entry.reason === 'missing_snapshot')) ? (
                     <section
@@ -1259,10 +1037,11 @@ export function Explore() {
             setMapAccess('all')
           }}
         >
-          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinejoin="round" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="9" />
             <path d="m15.5 8.5-2 5-5 2 2-5 5-2Z" />
           </svg>
+          <span>{t('Bản đồ')}</span>
         </button>
       )}
 
@@ -1294,7 +1073,6 @@ export function Explore() {
             originLabel={routeOriginLabel}
             gpsRouteNote={gpsRouteNote}
             result={mapResult}
-            activityByStore={activityByStore}
             selectedStoreId={mapStoreId}
             deadlineByStore={deadlineByStore}
             nextClassLabel={t(nextClassDisplayLabel)}

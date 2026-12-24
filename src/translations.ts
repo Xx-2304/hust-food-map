@@ -104,6 +104,7 @@ const englishLabels = new Map<string, string>([
   ["Đang xác định vị trí GPS…", "Finding your location…"],
   ["Bạn đang ở ngoài khu vực Bách khoa — hãy chọn điểm xuất phát thủ công", "You are outside the Bách khoa area. Choose your starting point manually."],
   ["Bạn đã từ chối quyền GPS — hãy chọn điểm xuất phát thủ công.", "Location permission was denied. Choose your starting point manually."],
+  ["Hết thời gian chờ tín hiệu GPS — thử lại ở nơi thoáng hơn hoặc chọn thủ công.", "GPS timed out. Try again in a clearer spot or choose your starting point manually."],
   ["Không thể lấy vị trí GPS — hãy chọn điểm xuất phát thủ công.", "Your GPS location is unavailable. Choose your starting point manually."],
   ["Quán tạm đóng", "Temporarily closed"],
   ["Tạm đóng", "Temporarily closed"],

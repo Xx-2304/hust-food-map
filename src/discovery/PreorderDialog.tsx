@@ -46,7 +46,7 @@ export function PreorderDialog({
   const dialogRef = useRef<HTMLDialogElement>(null)
   const confirmRef = useRef<HTMLButtonElement>(null)
   const titleRef = useRef<HTMLHeadingElement>(null)
-  const [restored] = useState(() => loadPendingPreorder(store.store))
+  const [restored, setRestored] = useState(() => loadPendingPreorder(store.store))
   const [selection, setSelection] = useState(() => restored
     ? restored.items.map(({ item, quantity }) => ({
       dish: items.find((dish) => dish.item === item), quantity: String(quantity),
@@ -128,6 +128,15 @@ export function PreorderDialog({
       window.clearInterval(interval)
     }
   }, [estimateRequest])
+
+  function discardPendingOrder() {
+    savePendingPreorder(store.store, null)
+    setRestored(null)
+    setRequestId('')
+    setError('')
+    setSelection(initialItems.map((dish) => ({ dish, quantity: '1' })))
+    setNote('')
+  }
 
   function reviewOrder(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -236,7 +245,19 @@ export function PreorderDialog({
           </p>
           {estimateSummary}
           {classSummary}
-          {recoveringOrder && <p>{t('Đang kiểm tra lại đơn chưa có phản hồi.', 'Reviewing an order awaiting confirmation.')}</p>}
+          {recoveringOrder && (
+            <div className="preorder-recovery">
+              <p>{t('Đang kiểm tra lại đơn chưa có phản hồi.', 'Reviewing an order awaiting confirmation.')}</p>
+              <button
+                type="button"
+                className="ui-button ui-button-secondary mt-2 w-full"
+                disabled={pending}
+                onClick={discardPendingOrder}
+              >
+                {t('Hủy đơn đang chờ & chọn lại món', 'Discard pending order & edit')}
+              </button>
+            </div>
+          )}
           <img className="preorder-qr" src={demoQr} width={280} height={280} alt={t('Mã QR minh họa', 'Demo QR code')} />
           {error && <p role="alert" className="deadline-error">{error}</p>}
           <div className="preorder-actions">
